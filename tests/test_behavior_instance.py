@@ -275,22 +275,29 @@ class TestCheckBehaviorInstancesRotary:
         bi_mod.findGroup = lambda rid, rtype: group
         return bi_mod, rotary, group
 
-    def test_dim_up_steps_by_device_step(self):
-        """clock_wise dims up by the device's rotary_step_size (action_step_size)."""
-        bi_mod, rotary, group = self._setup("clock_wise", step=44, any_on=True)
+    def test_dim_up_weber_step(self):
+        """clock_wise dims up by a Weber (ratio) increment sized from the current
+        brightness and the device's step (action_step_size)."""
+        bi_mod, rotary, group = self._setup("clock_wise", step=44, any_on=True, avr_bri=100)
         bi_mod.checkBehaviorInstances(rotary)
-        group.setV1Action.assert_called_with({"bri_inc": +44, "transitiontime": 4})
+        expected = bi_mod.rotaryWeberInc(254, 44, True)
+        assert expected > 0
+        group.setV1Action.assert_called_with({"bri_inc": expected, "transitiontime": 4})
 
-    def test_dim_down_steps_by_device_step(self):
+    def test_dim_down_weber_step(self):
         bi_mod, rotary, group = self._setup("counter_clock_wise", step=8, any_on=True, avr_bri=80)
         bi_mod.checkBehaviorInstances(rotary)
-        group.setV1Action.assert_called_with({"bri_inc": -8, "transitiontime": 4})
+        expected = bi_mod.rotaryWeberInc(round(80 / 100 * 254), 8, False)
+        assert expected < 0
+        group.setV1Action.assert_called_with({"bri_inc": expected, "transitiontime": 4})
 
     def test_dim_down_holds_minimum_before_off(self):
         """At low-but-not-min brightness, keep dimming (don't turn off yet)."""
         bi_mod, rotary, group = self._setup("counter_clock_wise", step=8, any_on=True, avr_bri=10)
         bi_mod.checkBehaviorInstances(rotary)
-        group.setV1Action.assert_called_with({"bri_inc": -8, "transitiontime": 4})
+        expected = bi_mod.rotaryWeberInc(round(10 / 100 * 254), 8, False)
+        assert expected < 0
+        group.setV1Action.assert_called_with({"bri_inc": expected, "transitiontime": 4})
 
     def test_dim_down_at_minimum_turns_off(self):
         """Only once at the true minimum does on_dim_off fire (all_off)."""
@@ -309,7 +316,29 @@ class TestCheckBehaviorInstancesRotary:
         bi_mod, rotary, group = self._setup("clock_wise", step=8, any_on=True)
         rotary.state["rotary_transition"] = 5          # 0.05 s from action_transition_time
         bi_mod.checkBehaviorInstances(rotary)
-        group.setV1Action.assert_called_with({"bri_inc": +8, "transitiontime": 5})
+        expected = bi_mod.rotaryWeberInc(254, 8, True)
+        group.setV1Action.assert_called_with({"bri_inc": expected, "transitiontime": 5})
+
+    def test_weber_bigger_absolute_step_at_higher_brightness(self):
+        """Weber's law: same detent -> larger absolute step when brighter
+        (equal *perceived* step), and never zero at the bottom."""
+        bi_mod, _, _ = self._setup("clock_wise", any_on=True)
+        low = bi_mod.rotaryWeberInc(round(0.10 * 254), 8, True)   # ~10% brightness
+        high = bi_mod.rotaryWeberInc(254, 8, True)                # full brightness
+        assert high > low >= 1
+
+    def test_speed_acceleration_faster_spin_bigger_jump(self):
+        """A faster spin reports a larger action_step_size -> larger jump."""
+        bi_mod, _, _ = self._setup("clock_wise", any_on=True)
+        one_detent = bi_mod.rotaryWeberInc(254, 8, True)
+        fast_spin = bi_mod.rotaryWeberInc(254, 24, True)          # 3x step_size
+        assert fast_spin > one_detent
+
+    def test_dial_never_dead_at_extremes(self):
+        """At the very bottom the dial still moves by at least one level."""
+        bi_mod, _, _ = self._setup("clock_wise", any_on=True)
+        assert bi_mod.rotaryWeberInc(1, 8, True) == 1
+        assert bi_mod.rotaryWeberInc(1, 8, False) == -1
 
     def test_matches_via_parent_id_v2(self):
         """Instance configured on switch id_v2; rotary has it as parent_id_v2
@@ -317,6 +346,38 @@ class TestCheckBehaviorInstancesRotary:
         bi_mod, rotary, group = self._setup("clock_wise", step=20, any_on=True)
         bi_mod.checkBehaviorInstances(rotary)
         assert group.setV1Action.called
+
+    def test_dial_off_then_up_recovers_minimum(self):
+        """Mirror the real bridge: dialling down to off then straight back up is
+        an overshoot-recovery -> bring the group back at a minimal level, not the
+        configured on_dim_on."""
+        bi_mod, rotary, group = self._setup("counter_clock_wise", step=8, any_on=True, avr_bri=1)
+        bi_mod.checkBehaviorInstances(rotary)                       # dial to off
+        group.setV1Action.assert_called_with({"on": False})
+        rotary.state["direction"] = "clock_wise"                   # now dial up
+        group.update_state.return_value = {"all_on": False, "any_on": False, "avr_bri": 0}
+        bi_mod.checkBehaviorInstances(rotary)
+        group.setV1Action.assert_called_with({"on": True, "bri": 1, "transitiontime": 4})
+
+    def test_dim_up_from_off_defaults_to_step_level(self):
+        """With no on_dim_on configured, dialling up from off comes on at the
+        per-detent step level so further ticks ramp up."""
+        bi_mod, rotary, group = self._setup("clock_wise", step=8, any_on=False,
+                                            extra_cfg={"on_dim_on": {}})
+        bi_mod.checkBehaviorInstances(rotary)
+        group.setV1Action.assert_called_with({"on": True, "bri": 8, "transitiontime": 4})
+
+    def test_dim_up_from_off_recalls_scene(self):
+        """on_dim_on may recall a scene instead of restoring last-on."""
+        scene_id = str(uuid.uuid4())
+        bi_mod, rotary, group = self._setup(
+            "clock_wise", any_on=False,
+            extra_cfg={"on_dim_on": {"recall_single": [
+                {"action": {"recall": {"rtype": "scene", "rid": scene_id}}}]}})
+        called = []
+        bi_mod.callScene = lambda rid: called.append(rid)
+        bi_mod.checkBehaviorInstances(rotary)
+        assert scene_id in called
 
 
 # ---------------------------------------------------------------------------

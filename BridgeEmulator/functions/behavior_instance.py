@@ -27,9 +27,28 @@ import uuid
 import random
 from datetime import datetime
 from threading import Thread
-from time import sleep
+from time import sleep, monotonic
 logging = logManager.logger.get_logger(__name__)
 bridgeConfig = configManager.bridgeConfig.yaml_config
+
+# Dial-to-off then up within this window "recovers" to a minimal level.
+ROTARY_RECOVERY_WINDOW = 3
+_dial_dimmed_off = {}                # group rid -> monotonic time dialled to off
+
+ROTARY_STEP_RATIO = 1.06             # perceived brightness change per detent (~6%)
+ROTARY_STEP_UNIT = 8                 # action_step_size counting as one detent
+
+
+def rotaryWeberInc(current_bri, device_step, up):
+    """Weber (ratio) bri_inc (0-254) for one rotary event: equal perceived step,
+    scaled by current brightness and by spin speed (device_step); min ±1."""
+    n = max(1.0, device_step / ROTARY_STEP_UNIT)
+    cur = max(1, current_bri)
+    if up:
+        inc = round(cur * (ROTARY_STEP_RATIO ** n - 1))
+        return inc if inc >= 1 else 1
+    inc = round(cur * (1 - ROTARY_STEP_RATIO ** -n))
+    return -inc if inc >= 1 else -1
 
 
 def findTriggerTime(times):
@@ -218,36 +237,55 @@ def checkBehaviorInstances(device):
                                     group.setV1Action({"bri_inc": -30})
 
         elif device.type == "ZLLRelativeRotary": # Hue tap dial switch - rotary
-            # Mirror the real bridge: dim by the device's own per-detent step with
-            # a short ramp; at the bottom hold minimum then turn off; dialling up
-            # from off recalls the last on-state rather than jumping to minimum.
             direction = device.state.get("direction", "clock_wise")
             step = device.state.get("rotary_step_size", 8)
-            transition = device.state.get("rotary_transition", 4)  # centiseconds (~device's action_transition_time)
+            transition = device.state.get("rotary_transition", 4)  # centiseconds
             rotary_cfg = instance.configuration.get("rotary", {})
+            now = monotonic()
             for resource in rotary_cfg.get("where", []):
                 if "group" not in resource:
                     continue
                 group = findGroup(resource["group"]["rid"], resource["group"]["rtype"])
                 if group is None:
                     continue
+                gid = resource["group"]["rid"]
                 state = group.update_state()
                 any_on = state.get("any_on", False)
                 if direction == "counter_clock_wise":  # dim down
                     current_bri_pct = state.get("avr_bri", 0) if any_on else 0
                     if not any_on or current_bri_pct <= 1:
-                        # already at minimum (or off) -> run on_dim_off
+                        _dial_dimmed_off[gid] = now                 # arm recovery
                         if rotary_cfg.get("on_dim_off", {}).get("action") == "all_off":
                             group.setV1Action({"on": False})
                     else:
-                        group.setV1Action({"bri_inc": -step, "transitiontime": transition})
-                else:  # dim up
-                    if not any_on:
-                        # on_dim_on: recall the last on-state (last brightness), the
-                        # lights remember their level, so just switch them back on
-                        group.setV1Action({"on": True, "transitiontime": transition})
-                    else:
-                        group.setV1Action({"bri_inc": +step, "transitiontime": transition})
+                        cur = round(current_bri_pct / 100 * 254)
+                        inc = rotaryWeberInc(cur, step, up=False)
+                        group.setV1Action({"bri_inc": inc, "transitiontime": transition})
+                elif any_on:  # dim up
+                    cur = round(state.get("avr_bri", 0) / 100 * 254)
+                    inc = rotaryWeberInc(cur, step, up=True)
+                    group.setV1Action({"bri_inc": inc, "transitiontime": transition})
+                elif (now - _dial_dimmed_off.pop(gid, 0)) <= ROTARY_RECOVERY_WINDOW:
+                    # up right after dial-to-off: recover to a minimal level
+                    group.setV1Action({"on": True, "bri": 1, "transitiontime": transition})
+                else:
+                    # up from off: on_dim_on scene / last_on / enum, else on at step
+                    handled = False
+                    for item in rotary_cfg.get("on_dim_on", {}).get("recall_single", []):
+                        act = item.get("action")
+                        if isinstance(act, dict) and act.get("recall", {}).get("rtype") == "scene":
+                            callScene(act["recall"]["rid"])
+                            handled = True
+                        elif act == "last_on":
+                            group.setV1Action({"on": True, "transitiontime": transition})
+                            handled = True
+                        elif act in ("all_off", "home_off"):
+                            group.setV1Action({"on": False})
+                            handled = True
+                        elif act == "do_nothing":
+                            handled = True
+                    if not handled:
+                        group.setV1Action({"on": True, "bri": max(1, step), "transitiontime": transition})
 
         elif device.type == "ZLLPresence": # Motion Sensor
             #if "settings" in instance.configuration:
