@@ -401,3 +401,33 @@ class WledHttpTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoCaArgsTests(unittest.TestCase):
+    """s_server must not parse the system CA store for PSK sessions."""
+
+    def setUp(self):
+        entertainment._NO_CA_ARGS = None
+        self.addCleanup(setattr, entertainment, "_NO_CA_ARGS", None)
+
+    def version(self, text):
+        return patch.object(entertainment, "_run_process",
+                            return_value=SimpleNamespace(stdout=text))
+
+    def test_openssl_3_skips_file_path_and_store(self):
+        with self.version("OpenSSL 3.0.22 25 Aug 2026 (Library: OpenSSL 3.0.22)\n"):
+            self.assertEqual(entertainment._no_ca_args(), ["-no-CAfile", "-no-CApath", "-no-CAstore"])
+
+    def test_openssl_1_1_has_no_store_option(self):
+        with self.version("OpenSSL 1.1.1w  11 Sep 2023\n"):
+            self.assertEqual(entertainment._no_ca_args(), ["-no-CAfile", "-no-CApath"])
+
+    def test_unknown_output_adds_nothing(self):
+        with self.version("LibreSSL 3.3.6\n"):
+            self.assertEqual(entertainment._no_ca_args(), [])
+
+    def test_result_is_cached(self):
+        with self.version("OpenSSL 3.5.0 8 Apr 2025\n") as run:
+            entertainment._no_ca_args()
+            entertainment._no_ca_args()
+        self.assertEqual(run.call_count, 1)

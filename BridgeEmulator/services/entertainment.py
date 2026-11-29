@@ -7,7 +7,7 @@ import os
 import io
 import base64
 import binascii
-from subprocess import Popen, PIPE
+from subprocess import Popen, PIPE, run as _run_process
 from datetime import datetime, timezone
 from functions.colors import convert_rgb_xy, convert_xy
 from functions.entertainment import apply_stop_preference, snapshot_lights
@@ -61,6 +61,36 @@ YeelightConnections = {}
 NO_DATA_TIMEOUT = 10.0     # s without a frame once streaming started: end the stream (like a real bridge)
 HANDSHAKE_TIMEOUT = 20.0   # s without a first frame after the start
 _OWN_PROCS = []            # openssl s_server processes started by this bridge (only these are killed)
+
+_NO_CA_ARGS = None
+
+
+def _no_ca_args():
+    """Options that skip loading the system CA store in s_server.
+
+    PSK sessions never verify certificates, but s_server still parses every
+    system CA at startup, which takes ~370 ms on a Raspberry Pi 3 and delays
+    the first frame of every stream. -no-CAfile/-no-CApath exist since
+    OpenSSL 1.1.0, -no-CAstore since 3.0.
+    """
+    global _NO_CA_ARGS
+    if _NO_CA_ARGS is None:
+        args = []
+        try:
+            out = _run_process([_OPENSSL_BIN, "version"], capture_output=True, text=True, timeout=2).stdout
+            if not out.startswith("OpenSSL "):   # e.g. LibreSSL has none of these options
+                raise ValueError(out)
+            major_minor = out.split()[1].split(".")[:2]
+            version = tuple(int(x) for x in major_minor)
+            if version >= (1, 1):
+                args = ["-no-CAfile", "-no-CApath"]
+            if version >= (3, 0):
+                args.append("-no-CAstore")
+        except Exception:
+            args = []
+        _NO_CA_ARGS = args
+    return list(_NO_CA_ARGS)
+
 
 def _accept_address(port=2100):
     """Return the s_server -accept value, limited to --bind-ip when one is set.
@@ -269,6 +299,7 @@ def _entertainmentService(group, user, session):
         "-cipher", entertainment_ciphers(bridgeConfig["config"]),
         "-psk", psk, "-psk_identity", psk_identity,
         "-nocert", "-accept", _accept_address(),
+        *_no_ca_args(),
     ]
     _logged_cmd = []
     _hide = False
