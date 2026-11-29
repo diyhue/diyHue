@@ -12,6 +12,7 @@ from sensors.sensor_types import MOTION_SENSOR_MODELS
 from functions.core import capabilities, staticConfig, nextFreeId
 from flask_restful import Resource
 from flask import request
+from flaskUI.core import isLocalRequest
 from functions.rules import rulesProcessor
 from services.entertainment import entertainmentService
 from services.updateManager import githubCheck, versionCheck, githubInstall
@@ -51,6 +52,49 @@ def authorize(username, resource='', resourceId='', resourceParam=''):
             "%Y-%m-%dT%H:%M:%S")
     return ["success"]
 
+
+# Config keys an app may change, as on a real Hue bridge (PUT /api/<user>/config).
+# Everything else (integrations, users, loglevel, swupdate2.install ...) only
+# for the diyHue web interface (its user from /get-key) and the bridge host.
+APP_WRITABLE_CONFIG = {"name", "zigbeechannel", "ipaddress", "dhcp", "netmask", "gateway",
+                       "proxyaddress", "proxyport", "UTC", "timezone", "linkbutton", "touchlink",
+                       "portalservices", "swupdate2"}
+APP_WRITABLE_SWUPDATE2 = {"checkforupdate", "autoinstall"}
+
+def fullConfigAccess(username):
+    if isLocalRequest():
+        return True
+    user = bridgeConfig["apiUsers"].get(username)
+    return user is not None and user.name == "WebUi"
+
+def _notModifiable(address, parameter):
+    return {"error": {"type": 8, "address": address, "description": "parameter, " + parameter + ", is not modifiable"}}
+
+def _invalidValue(address, parameter, value):
+    return {"error": {"type": 7, "address": address, "description": "invalid value, " + str(value) + ", for parameter, " + parameter}}
+
+def appConfigUpdate(putDict):
+    """Split an app's config change into what it may change and Hue errors per key."""
+    allowed, errors = {}, {}
+    for key, value in putDict.items():
+        address = "/config/" + key
+        if key not in APP_WRITABLE_CONFIG:
+            errors[key] = [_notModifiable(address, key)]
+        elif key == "swupdate2":
+            if not isinstance(value, dict):
+                errors[key] = [_invalidValue(address, key, value)]
+                continue
+            sub = {k: v for k, v in value.items() if k in APP_WRITABLE_SWUPDATE2}
+            rejected = [_notModifiable(address + "/" + k, k) for k in value if k not in APP_WRITABLE_SWUPDATE2]
+            if sub:
+                allowed[key] = sub
+            if rejected:
+                errors[key] = rejected
+        elif isinstance(value, dict) or (key == "linkbutton" and not isinstance(value, bool)):
+            errors[key] = [_invalidValue(address, key, value)]
+        else:
+            allowed[key] = value
+    return allowed, errors
 
 def buildConfig():
     result = staticConfig()
@@ -269,7 +313,10 @@ class ResourceElements(Resource):
         authorisation = authorize(username, resource)
         if "success" not in authorisation:
             return authorisation
-        putDict = request.get_json(force=True)
+        requestDict = putDict = request.get_json(force=True)
+        errors = {}
+        if resource == "config" and not fullConfigAccess(username):
+            putDict, errors = appConfigUpdate(requestDict)
         # apply timezone OS variable
         if resource == "config" and "timezone" in putDict:
             os.environ['TZ'] = putDict["timezone"]
@@ -277,6 +324,8 @@ class ResourceElements(Resource):
                 tzset()
 
         for key, value in putDict.items():
+            if resource == "config" and key == "linkbutton" and not isinstance(value, dict):
+                continue  # handled below, a bool must not replace the timestamp
             if isinstance(value, dict):
                 bridgeConfig[resource][key].update(value)
             else:
@@ -298,14 +347,17 @@ class ResourceElements(Resource):
                 logManager.logger.configure_logger(putDict["loglevel"])
                 logging.info("Change log level to: " + str(logManager.logger.get_level_name()))
             if "linkbutton" in putDict:
-                if type(putDict["linkbutton"]) == bool:
+                # only true presses the link button (false used to press it too)
+                if putDict["linkbutton"] is True:
                     bridgeConfig["config"]["linkbutton"] = {"lastlinkbuttonpushed": datetime.now().timestamp()}
 
         # build response list
         responseList = []
         response_location = "/" + resource + "/"
-        for key, value in putDict.items():
-            responseList.append({"success": {response_location + key: value}})
+        for key in requestDict:
+            if key in putDict:
+                responseList.append({"success": {response_location + key: putDict[key]}})
+            responseList.extend(errors.get(key, []))
         logging.debug(responseList)
         configManager.bridgeConfig.mark_dirty(resource)
         return responseList

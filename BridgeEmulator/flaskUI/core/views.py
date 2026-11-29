@@ -1,5 +1,6 @@
 from flask import render_template, request, Blueprint, redirect, url_for, make_response, send_file
-from werkzeug.security import generate_password_hash,check_password_hash
+from werkzeug.security import check_password_hash
+from functools import wraps
 from flaskUI.core.forms import LoginForm
 import flask_login
 import uuid
@@ -7,7 +8,7 @@ import json
 from copy import deepcopy
 import configManager
 from HueObjects import ApiUser
-from flaskUI.core import User
+from flaskUI.core import User, isLocalRequest
 from lights.light_types import lightTypes
 from subprocess import check_output
 from pprint import pprint
@@ -18,23 +19,38 @@ import subprocess
 logging = logManager.logger.get_logger(__name__)
 bridgeConfig = configManager.bridgeConfig.yaml_config
 core = Blueprint('core',__name__)
+
+def login_or_local(view):
+    """login_required, except for requests from the bridge host itself."""
+    protected = flask_login.login_required(view)
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        if isLocalRequest():
+            return view(*args, **kwargs)
+        return protected(*args, **kwargs)
+    return wrapper
+
 @core.route('/')
 @flask_login.login_required
 def index():
     return render_template('index.html', groups=bridgeConfig["groups"], lights=bridgeConfig["lights"])
 
 @core.route('/get-key')
-#@flask_login.login_required
+@login_or_local
 def get_key():
-    if len(bridgeConfig["apiUsers"]) == 0:
-        # generate a new user for the web interface
-        username = str(uuid.uuid1()).replace('-', '')
-        bridgeConfig["apiUsers"][username] = ApiUser.ApiUser(username, 'WebUi', None)
-        configManager.bridgeConfig.mark_dirty("config")
-    return list(bridgeConfig["apiUsers"])[0]
+    # The web interface uses its own user: only that user may change every
+    # config key (see restful.fullConfigAccess), apps get the Hue allowlist.
+    for username, user in bridgeConfig["apiUsers"].items():
+        if user.name == 'WebUi':
+            return username
+    # generate a new user for the web interface
+    username = str(uuid.uuid1()).replace('-', '')
+    bridgeConfig["apiUsers"][username] = ApiUser.ApiUser(username, 'WebUi', None)
+    configManager.bridgeConfig.mark_dirty("config")
+    return username
 
 @core.route('/lights')
-#@flask_login.login_required
+@login_or_local
 def get_lights():
     result = {}
     for light, object in bridgeConfig["lights"].items():
@@ -42,7 +58,7 @@ def get_lights():
     return result
 
 @core.route('/sensors')
-#@flask_login.login_required
+@login_or_local
 def get_sensors():
     result = {}
     for sensor, object in bridgeConfig["sensors"].items():
@@ -50,7 +66,7 @@ def get_sensors():
     return result
 
 @core.route('/light-types', methods=['GET', 'POST'])
-#@flask_login.login_required
+@login_or_local
 def get_light_types():
     if request.method == 'GET':
         result = []
@@ -69,6 +85,7 @@ def get_light_types():
         return "success"
 
 @core.route('/tradfri', methods=['POST'])
+@login_or_local
 def pairTradfri():
     try:
         data = request.get_json(force=True)
@@ -83,6 +100,7 @@ def pairTradfri():
         return {"result": str(e)}
 
 @core.route('/save')
+@login_or_local
 def save_config():
     if request.args.get('backup', type = str) == "True":
         configManager.bridgeConfig.save_config(backup=True)
@@ -118,25 +136,26 @@ def download_config():
     return send_file(path, as_attachment=True)
 
 @core.route('/download_log')
-#@flask_login.login_required
+@login_or_local
 def download_log():
     path = configManager.bridgeConfig.download_log()
     return send_file(path, as_attachment=True)
 
 @core.route('/download_debug')
-#@flask_login.login_required
+@login_or_local
 def download_debug():
     path = configManager.bridgeConfig.download_debug()
     return send_file(path, as_attachment=True)
 
 @core.route('/restart')
+@login_or_local
 def restart():
     logging.info("restart " + str(sys.executable) + " with args : " + str(sys.argv))
     os.execl(sys.executable, sys.executable, *sys.argv)
     return "restart python with args"
 
 @core.route('/info')
-#@flask_login.login_required
+@login_or_local
 def info():
     response = {}
     response["sysname"] = os.uname().sysname
@@ -161,7 +180,7 @@ def login():
         flask_login.login_user(user)
         return redirect(url_for('core.index'))
 
-    logging.info("Hashed pass: " + generate_password_hash(form.password.data))
+    logging.info("Bad login for " + str(email))
 
     return 'Bad login\n'
 
