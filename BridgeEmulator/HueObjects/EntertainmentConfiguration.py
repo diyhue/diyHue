@@ -35,19 +35,17 @@ class EntertainmentConfiguration():
     def __del__(self):
         # Groupper light
         streamMessage = {"creationtime": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                         "data": [{"id": self.id_v2, "type": "grouped_light"}],
+                         "data": [{"id": self.id_v2, "id_v1": "/groups/" + self.id_v1, "type": "grouped_light"}],
                          "id": str(uuid.uuid4()),
                          "type": "delete"
                          }
-        streamMessage["id_v1"] = "/groups/" + self.id_v1
         StreamEvent(streamMessage)
         ### Entertainment area ###
         streamMessage = {"creationtime": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                         "data": [{"id": self.getV2Api()["id"], "type": "entertainment_configuration"}],
+                         "data": [{"id": self.getV2Api()["id"], "id_v1": "/groups/" + self.id_v1, "type": "entertainment_configuration"}],
                          "id": str(uuid.uuid4()),
                          "type": "delete"
                          }
-        streamMessage["id_v1"] = "/groups/" + self.id_v1
         StreamEvent(streamMessage)
         logging.info(self.name + " entertainment area was destroyed.")
 
@@ -235,12 +233,11 @@ class EntertainmentConfiguration():
 
     def genStreamEvent(self, v2State):
         streamMessage = {"creationtime": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                         "data": [{"id": self.id_v2, "type": "grouped_light"}],
+                         "data": [{"id": self.id_v2, "id_v1": "/groups/" + self.id_v1, "type": "grouped_light"}],
                          "id": str(uuid.uuid4()),
                          "type": "update"
                          }
-        streamMessage["id_v1"] = "/groups/" + self.id_v1
-        streamMessage.update(v2State)
+        streamMessage["data"][0].update(v2State)
         StreamEvent(streamMessage)
 
     def getObjectPath(self):

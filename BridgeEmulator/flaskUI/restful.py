@@ -1,6 +1,6 @@
 import configManager
 import logManager
-from HueObjects import ApiUser, Group, EntertainmentConfiguration, Scene, Rule, ResourceLink, Sensor, Schedule
+from HueObjects import ApiUser, Group, EntertainmentConfiguration, Scene, Rule, ResourceLink, Sensor, Schedule, StreamEvent
 import weakref
 import uuid
 import json
@@ -241,11 +241,13 @@ class ResourceElements(Resource):
             bridgeConfig[resource][new_object_id] = Schedule.Schedule(postDict)
         newObject = bridgeConfig[resource][new_object_id]
         if v2Resource != "none":
+            # The constructor already sent "add" before the lights, locations
+            # and light states were attached; this update carries the complete
+            # object (it used to go to a list nobody read).
             streamMessage = {"creationtime": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                              "data": [],
-                             "id_v1": "/" + resource + "/" + new_object_id,
                              "id": str(uuid.uuid4()),
-                             "type": "add"
+                             "type": "update"
                              }
             if resource == "groups":
                 if v2Resource == "room":
@@ -258,7 +260,8 @@ class ResourceElements(Resource):
                     streamMessage["data"].append(newObject.getV2GroupedLight())
             elif hasattr(newObject, 'getV2Api'):
                 streamMessage["data"].append(newObject.getV2Api())
-            bridgeConfig["temp"]["eventstream"].append(streamMessage)
+            if streamMessage["data"]:
+                StreamEvent(streamMessage)
             logging.debug(streamMessage)
         logging.info(json.dumps([{"success": {"id": new_object_id}}],
                                 sort_keys=True, indent=4, separators=(',', ': ')))
