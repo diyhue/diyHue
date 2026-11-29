@@ -128,7 +128,8 @@ class EntertainmentConfiguration():
             if light.id_v1 in lights:
                 result["locations"][light.id_v1] = [
                     location[0]["x"], location[0]["y"], location[0]["z"]]
-        result["stream"] = {k: v for k, v in self.stream.items() if k not in ("_proc", "_hue")}
+        # "_"-prefixed keys are runtime objects of the stream worker (_proc, _hue, _ready)
+        result["stream"] = {k: v for k, v in self.stream.items() if not str(k).startswith("_")}
         return result
 
     def getV2Api(self):
