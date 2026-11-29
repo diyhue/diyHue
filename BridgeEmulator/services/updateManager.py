@@ -40,6 +40,22 @@ def bridge_software_version(apiversion: str, swversion: str) -> str:
         return f"{parts[0]}.{parts[1]}.{build}"
     return f"{apiversion}.{build}"
 
+def v1_apiversion(apiversion: str, swversion: str) -> str:
+    """apiversion reported by the v1 API (/api/config), e.g. 1.78.0.
+
+    Since Philips named the firmware 6.x ("6.1.1978418030"), the versionName no
+    longer carries the v1 API version: a real bridge on 6.5.1978688000 reports
+    apiversion 1.78.0 on v1 and 6.5.1978688000 only as the CLIP v2
+    software_version. The v1 minor is still the two digits after "19" in the
+    build number, as it always was (1.67.0 and 1967054020).
+    """
+    if str(apiversion).startswith("1."):
+        return apiversion
+    build = str(swversion)
+    if len(build) >= 4 and build[:4].isdigit():
+        return f"1.{build[2:4]}.0"
+    return apiversion
+
 def versionCheck() -> None:
     """
     Check for firmware updates from Philips and update the bridge configuration if a new version is available.

@@ -46,6 +46,16 @@ def v2StateToV1(v2State):
 def genV2Uuid():
     return str(uuid.uuid4())
 
+_bridgeEntertainmentIds = {}
+def bridgeEntertainmentId(bridgeid):
+    """Id of the bridge's own entertainment service, the stream proxy of every
+    entertainment configuration. Cached because getV2Api of an entertainment
+    configuration runs on every entertainment frame."""
+    rid = _bridgeEntertainmentIds.get(bridgeid)
+    if rid is None:
+        rid = _bridgeEntertainmentIds[bridgeid] = str(uuid.uuid5(uuid.NAMESPACE_URL, bridgeid + 'entertainment'))
+    return rid
+
 def generate_unique_id():
     rand_bytes = [random.randrange(0, 256) for _ in range(3)]
     return "00:17:88:01:00:%02x:%02x:%02x-0b" % (rand_bytes[0], rand_bytes[1], rand_bytes[2])
