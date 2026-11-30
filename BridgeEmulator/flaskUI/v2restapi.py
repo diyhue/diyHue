@@ -639,8 +639,13 @@ class ClipV2Resource(Resource):
             }, 500
 
         # return message
+        if resource == "entertainment_configuration":
+            # The area's own id is derived from id_v2 (id_v2 is its grouped_light)
+            rid = newObject.getV2Api()["id"]
+        else:
+            rid = newObject.id_v2
         returnMessage = {"data": [{
-            "rid": newObject.id_v2,
+            "rid": rid,
             "rtype": resource}
         ], "errors": []}
 
