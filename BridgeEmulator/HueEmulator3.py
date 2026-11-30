@@ -7,10 +7,12 @@ import signal
 import sys
 import os
 import ssl
+import secrets
 import configManager
 import logManager
 import flask_login
 from flaskUI.core import User #dummy import for flaks_login module
+from werkzeug.security import check_password_hash
 from flaskUI.restful import NewUser, ShortConfig, EntireConfig, ResourceElements, Element, ElementParam, ElementParamId
 from flaskUI.v2restapi import AuthV1, ClipV2, ClipV2Resource, ClipV2ResourceId
 from flaskUI.espDevices import Switch
@@ -24,9 +26,33 @@ _ = logManager.logger.get_logger("werkzeug")
 WSGIRequestHandler.protocol_version = "HTTP/1.1"
 app = Flask(__name__, template_folder='flaskUI/templates',static_url_path="/assets", static_folder='flaskUI/assets')
 api = Api(app)
-cors = CORS(app, resources={r"*": {"origins": "*"}})
+# CORS only for the Hue APIs, not for the web interface (API key, logs, restart ...)
+cors = CORS(app, resources={r"/api/*": {"origins": "*"}, r"/clip/*": {"origins": "*"}})
 
-app.config['SECRET_KEY'] = 'change_this_to_be_secure'
+def loadSecretKey(configDir):
+    """Random Flask SECRET_KEY, created once and kept in <config dir>/flask_secret (0600).
+
+    An existing file is used as it is, so web logins survive a restart.
+    """
+    path = os.path.join(configDir, "flask_secret")
+    try:
+        with open(path) as fp:
+            key = fp.read().strip()
+        if key:
+            return key
+    except FileNotFoundError:
+        pass
+    key = secrets.token_hex(32)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fp:
+            fp.write(key)
+        os.chmod(path, 0o600)
+    except OSError as e:
+        logging.error("Cannot store the Flask secret in %s (%s), web logins end with this run", path, e)
+    return key
+
+app.config['SECRET_KEY'] = loadSecretKey(configManager.bridgeConfig.configDir)
 api.app.config['RESTFUL_JSON'] = {'ensure_ascii': False}
 
 login_manager = flask_login.LoginManager()
@@ -47,17 +73,16 @@ def user_loader(email):
 @login_manager.request_loader
 def request_loader(request):
     email = request.form.get('email')
-    if email not in bridgeConfig["config"]["users"]:
+    password = request.form.get('password')
+    if email not in bridgeConfig["config"]["users"] or not password:
+        return
+
+    # the config stores only the password hash
+    if not check_password_hash(bridgeConfig["config"]["users"][email]["password"], password):
         return
 
     user = User()
     user.id = email
-
-    # DO NOT ever store passwords in plaintext and always compare password
-    # hashes using constant-time comparison!
-    print(email)
-    user.is_authenticated = request.form['password'] == bridgeConfig["config"]["users"][email]["password"]
-
     return user
 
 ### Licence/credits

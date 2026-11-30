@@ -5,6 +5,7 @@ from typing import List
 
 import configManager
 import logManager
+from services.remoteApi import _local_base
 
 bridgeConfig = configManager.bridgeConfig.yaml_config
 logging = logManager.logger.get_logger(__name__)
@@ -201,7 +202,11 @@ def githubInstall() -> None:
     Install updates from GitHub if they are ready to be installed.
     """
     if bridgeConfig["config"]["swupdate2"]["state"] in ["allreadytoinstall", "anyreadytoinstall"]:
-        subprocess.Popen(f"sh githubInstall.sh {bridgeConfig['config']['ipaddress']} {bridgeConfig['config']['swupdate2']['state']}", shell=True, close_fds=True)
+        # The script calls /save and /restart, which need a web login unless the
+        # request comes from the bridge host itself: give it the local address.
+        args = configManager.runtimeConfig.arg
+        local = _local_base(args["BIND_IP"], args["HTTP_PORT"])
+        subprocess.Popen(f"sh githubInstall.sh {local} {bridgeConfig['config']['swupdate2']['state']}", shell=True, close_fds=True)
         bridgeConfig["config"]["swupdate2"]["state"] = "installing"
 
 def startupCheck() -> None:

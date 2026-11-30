@@ -14,6 +14,7 @@ import shutil
 from copy import deepcopy
 from HueObjects import Light, Group, EntertainmentConfiguration, Scene, ApiUser, Rule, ResourceLink, Schedule, Sensor, BehaviorInstance, SmartScene
 from sensors.sensor_types import SUB_SENSOR_TYPES
+from functions.core import hideClientKeys
 try:
     from time import tzset
 except ImportError:
@@ -666,6 +667,7 @@ class Config:
             debug["alarm"]["email"] = "privately"
         if debug["govee"]["enabled"] or "api_key" in debug["govee"]:
             debug["govee"]["api_key"] = "privately"
+        hideClientKeys(debug)  # entertainment.client_key is the DTLS PSK
         info = {}
         info["OS"] = os.uname().sysname
         info["Architecture"] = os.uname().machine
