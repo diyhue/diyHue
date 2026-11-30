@@ -1,18 +1,18 @@
 from time import sleep
-import logging as _logging
 import logManager
 import configManager
 import requests
 import socket, json, uuid, select
 import os
+import io
 import base64
 import binascii
-from subprocess import Popen, PIPE
-import subprocess as _sp
+from subprocess import Popen, PIPE, run as _run_process
 from datetime import datetime, timezone
 from functions.colors import convert_rgb_xy, convert_xy
 from functions.entertainment import apply_stop_preference, snapshot_lights
 from HueObjects import StreamEvent
+from services import entertainment_stream
 import paho.mqtt.publish as publish
 import time
 logging = logManager.logger.get_logger(__name__)
@@ -58,6 +58,39 @@ cieTolerance = 0.03 # new frames will be ignored if the color  change is smaller
 briTolerange = 16 # new frames will be ignored if the brightness change is smaller than this values
 lastAppliedFrame = {}
 YeelightConnections = {}
+NO_DATA_TIMEOUT = 10.0     # s without a frame once streaming started: end the stream (like a real bridge)
+HANDSHAKE_TIMEOUT = 20.0   # s without a first frame after the start
+_OWN_PROCS = []            # openssl s_server processes started by this bridge (only these are killed)
+
+_NO_CA_ARGS = None
+
+
+def _no_ca_args():
+    """Options that skip loading the system CA store in s_server.
+
+    PSK sessions never verify certificates, but s_server still parses every
+    system CA at startup, which takes ~370 ms on a Raspberry Pi 3 and delays
+    the first frame of every stream. -no-CAfile/-no-CApath exist since
+    OpenSSL 1.1.0, -no-CAstore since 3.0.
+    """
+    global _NO_CA_ARGS
+    if _NO_CA_ARGS is None:
+        args = []
+        try:
+            out = _run_process([_OPENSSL_BIN, "version"], capture_output=True, text=True, timeout=2).stdout
+            if not out.startswith("OpenSSL "):   # e.g. LibreSSL has none of these options
+                raise ValueError(out)
+            major_minor = out.split()[1].split(".")[:2]
+            version = tuple(int(x) for x in major_minor)
+            if version >= (1, 1):
+                args = ["-no-CAfile", "-no-CApath"]
+            if version >= (3, 0):
+                args.append("-no-CAstore")
+        except Exception:
+            args = []
+        _NO_CA_ARGS = args
+    return list(_NO_CA_ARGS)
+
 
 def _accept_address(port=2100):
     """Return the s_server -accept value, limited to --bind-ip when one is set.
@@ -229,21 +262,30 @@ def entertainmentService(group, user):
     except Exception as e:
         logging.error("Entertainment Service error, stopping server and clearing state: %s", e, exc_info=True)
     finally:
+        _signal_ready(group)
         finish_entertainment(group, session["proc"], session["hue"], snapshots)
     logging.info("Entertainment service stopped")
 
 def _entertainmentService(group, user, session):
     logging.debug("User: " + user.username)
-    logging.debug("Key: " + str(user.client_key))
     bridgeConfig["groups"][group.id_v1].stream["owner"] = user.username
     bridgeConfig["groups"][group.id_v1].state = {"all_on": True, "any_on": True}
 
     # Bind UDP 2100 immediately. The TV sends DTLS ClientHello right after
     # stream active=True; delaying listen drops the handshake.
-    try:
-        _sp.run(["pkill", "-f", "openssl.*s_server.*2100"], capture_output=True, timeout=2)
-    except Exception:
-        pass
+    # Only servers started by this bridge are stopped: a pattern match on the
+    # command line also hit servers of other programs or of a second bridge
+    # bound to another --bind-ip. No -naccept: when the client reconnects
+    # during the same stream, s_server accepts the new session; a dead stream
+    # ends through NO_DATA_TIMEOUT.
+    for old in list(_OWN_PROCS):
+        if old.poll() is None:
+            try:
+                old.kill()
+                old.wait(timeout=2)
+            except Exception:
+                pass
+        _OWN_PROCS.remove(old)
 
     # Match 2.0.31 as closely as OpenSSL 3 allows: DTLS 1.2, IPv4, no -quiet
     # so handshake errors reach the log. Broad PSK list — TVs may not offer GCM-only.
@@ -257,6 +299,7 @@ def _entertainmentService(group, user, session):
         "-cipher", entertainment_ciphers(bridgeConfig["config"]),
         "-psk", psk, "-psk_identity", psk_identity,
         "-nocert", "-accept", _accept_address(),
+        *_no_ca_args(),
     ]
     _logged_cmd = []
     _hide = False
@@ -265,17 +308,21 @@ def _entertainmentService(group, user, session):
             _logged_cmd.append("<redacted>")
             _hide = False
             continue
-        if _a == "-psk":
+        if _a in ("-psk", "-psk_identity"):  # the identity is the client's API key
             _logged_cmd.append(_a)
             _hide = True
             continue
         _logged_cmd.append(_a)
     logging.info("entertainment: starting %s", " ".join(_logged_cmd))
     p = Popen(opensslCmd, stdin=PIPE, stdout=PIPE, stderr=PIPE)
+    _OWN_PROCS.append(p)
     logging.info("entertainment: openssl s_server pid=%s", p.pid)
-    _dtls_wait_started = time.time()
     bridgeConfig["groups"][group.id_v1].stream["_proc"] = p
     session["proc"] = p
+    # Let the API answer the start request as soon as the server listens: the
+    # client sends its ClientHello right after that answer.
+    _wait_udp_bound(2100, 0.5)
+    _signal_ready(group)
     def _log_stderr(proc, name):
         try:
             for line in proc.stderr:
@@ -296,9 +343,6 @@ def _entertainmentService(group, user, session):
     lights_v1 = {}
     hueGroup  = -1
     hueGroupLights = {}
-    prev_frame_time = 0
-    fps_frame_count = 0
-    non_UDP_update_counter = 0
     for light in group.lights:
         lights_v1[int(light().id_v1)] = light()
         if light().protocol == "hue":
@@ -310,6 +354,7 @@ def _entertainmentService(group, user, session):
         bridgeConfig["lights"][light().id_v1].state["on"] = True
         bridgeConfig["lights"][light().id_v1].state["colormode"] = "xy"
     v2LightNr = {}
+    v2_channels = {}  # channel_id of a v2 frame -> light
     for channel in group.getV2Api()["channels"]:
         lightObj =  getObject(channel["members"][0]["service"]["rid"])
         if lightObj.id_v1 not in v2LightNr:
@@ -317,6 +362,7 @@ def _entertainmentService(group, user, session):
         else:
             v2LightNr[lightObj.id_v1] += 1
         lights_v2.append({"light": lightObj, "lightNr": v2LightNr[lightObj.id_v1]})
+        v2_channels[channel["channel_id"]] = lights_v2[-1]
     logging.debug(lights_v1)
     logging.debug(lights_v2)
     if hueGroup != -1:  # If we have found a hue Brige containing a suitable entertainment group for at least one Lamp, we connect to it
@@ -327,290 +373,249 @@ def _entertainmentService(group, user, session):
         if h._connected == False:
             hueGroupLights = {} # on a failed connection, empty the list
 
-    init = False
-    frameBites = 0
-    frameID = 1
-    headerBuf = b''
-    HUE_STREAM_MAGIC = b'HueStream'
+    # Frame boundaries come from every message itself (HueStream magic and
+    # length), not from a channel count fixed at the start: a client that
+    # changes its channel count or a truncated frame no longer desynchronises
+    # the stream. Each WLED device gets one packet per frame with all its LEDs.
+    wled_senders, wled_zones = entertainment_stream.build_wled_layout(lights_v1.values())
+    reader = entertainment_stream.FrameReader()
+    stats = entertainment_stream.StreamStats(interval=60.0)
+    read_chunk = _chunk_reader(p.stdout)
     host_ip = bridgeConfig["config"]["ipaddress"]
-    _last_frame_ts = 0.0          # timestamp of previous frame for inter-frame interval (debug only)
-    _light_prev_state = {}        # per-light previous (r,g,b,bri) for delta tracking (debug only)
-    _light_frame_count = {}       # per-light frame update count for FPS interval (debug only)
-    _hue_send_count = 0           # sampled counter for hue bridge relay log (debug only)
-    _first_byte_logged = False
-    _first_frame_logged = False
-    _decrypted_bytes = 0
+    first_frame = False
+    last_frame_at = time.monotonic()
+    state_updated_at = {}
+    non_UDP_update_counter = 0
     try:
         while bridgeConfig["groups"][group.id_v1].stream["active"]:
-            if not init:
+            ready, _, _ = select.select([p.stdout], [], [], 1.0)
+            now = time.monotonic()
+            if not ready:
                 if p.poll() is not None:
-                    logging.error("entertainment: openssl s_server exited before HueStream rc=%s after %.1fs",
-                                  p.returncode, time.time() - _dtls_wait_started)
+                    logging.info("entertainment: openssl s_server exited rc=%s", p.returncode)
                     break
-                _ready, _, _ = select.select([p.stdout], [], [], 1.0)
-                if not _ready:
-                    logging.debug("entertainment: waiting for first decrypted DTLS byte (%.0fs, openssl pid=%s alive, no HueStream yet)",
-                                 time.time() - _dtls_wait_started, p.pid)
-                    continue
-                readByte = p.stdout.read(1)
-                if not readByte:                           # EOF — DTLS process died
-                    logging.info("entertainment: openssl stdout EOF before HueStream after %.1fs",
-                                 time.time() - _dtls_wait_started)
+                limit = NO_DATA_TIMEOUT if first_frame else HANDSHAKE_TIMEOUT
+                if now - last_frame_at > limit:
+                    logging.info("entertainment: no frame for %.0f s, ending stream", now - last_frame_at)
                     break
-                _decrypted_bytes += 1
-                if not _first_byte_logged:
-                    logging.debug("entertainment: first decrypted byte after %.3fs: 0x%02x",
-                                 time.time() - _dtls_wait_started, readByte[0])
-                    _first_byte_logged = True
-                headerBuf += readByte
-                if len(headerBuf) > 64:                   # keep only the trailing window, prevent unbounded growth
-                    headerBuf = headerBuf[-64:]
-                if headerBuf.endswith(HUE_STREAM_MAGIC):
-                    logging.debug("entertainment: HueStream magic found after %d decrypted byte(s)", _decrypted_bytes)
-                    # Read the rest of the header to determine frame size.
-                    # After the 9-byte magic, byte 9 carries the API version.
-                    rest_header = p.stdout.read(7)        # bytes 9–15 (API v1 header ends at 15)
-                    if not rest_header or len(rest_header) < 7:
-                        logging.warning("entertainment: incomplete frame header, retrying init")
-                        headerBuf = b''
-                        continue
-                    full_header = HUE_STREAM_MAGIC + rest_header
-                    api_ver = full_header[9]
-                    if api_ver == 1:
-                        # v1: 16-byte header + N * 9 bytes per light
-                        frameBites = 16 + len(lights_v1) * 9
-                    elif api_ver == 2:
-                        # v2: 52-byte header + N * 7 bytes per channel
-                        frameBites = 52 + len(lights_v2) * 7
-                    else:
-                        logging.error("entertainment: unknown API version " + str(api_ver))
-                        headerBuf = b''
-                        continue
-                    logging.info("entertainment: init complete, frameBites=%d, api_version=%d — entering frame loop", frameBites, api_ver)
-                    # Sync to the next frame boundary: we've consumed 16 header
-                    # bytes (9 magic + 7 rest). Read the remaining bytes of
-                    # this frame (rest of header + payload) so the parse loop
-                    # starts aligned to frame 2.
-                    sync_bytes = frameBites - 16
-                    if sync_bytes > 0:
-                        p.stdout.read(sync_bytes)
-                    init = True
-
-            else:
-                data = p.stdout.read(frameBites)
-                new_frame_time = time.time()  # capture AFTER read for true inter-frame interval
-                if logManager.logger.logLevel <= _logging.DEBUG:
-                    frame_interval_ms = (new_frame_time - _last_frame_ts) * 1000 if _last_frame_ts > 0 else 0.0
-                    _last_frame_ts = new_frame_time
-                if not data or len(data) < 9:
-                    logging.info("Entertainment DTLS client disconnected (EOF)")
-                    break
+                continue
+            data = read_chunk()
+            t_read = time.monotonic()
+            if not data:
+                logging.info("Entertainment DTLS client disconnected (EOF)")
+                break
+            frames = reader.feed(data)
+            for junk in reader.take_junk():
+                text = junk.decode("utf-8", errors="replace").strip()
+                if text:
+                    (logging.info if first_frame else logging.debug)("openssl s_server stdout: %s", text[:200])
+            if not frames:
+                continue
+            last_frame_at = t_read
+            for frame in frames:
+                api = frame[9]
+                if api == 2:
+                    colorspace, _seq, _area, entries = entertainment_stream.parse_v2(frame)
+                else:
+                    colorspace, entries = entertainment_stream.parse_v1(frame)
+                if not first_frame:
+                    first_frame = True
+                    stats.reset(t_read)
+                    logging.info("entertainment: first frame api=%d colorspace=%s channels=%d (expected %d)",
+                                 api, "rgb" if colorspace == entertainment_stream.COLORSPACE_RGB else "xy",
+                                 len(entries), len(lights_v2) if api == 2 else len(lights_v1))
                 nativeLights = {}
                 esphomeLights = {}
                 mqttLights = []
-                wledLights = {}
                 non_UDP_lights = []
-                if data[:9].decode('utf-8') == "HueStream":
-                    if not _first_frame_logged:
-                        logging.debug("entertainment: first HueStream frame in processing loop, len=%d api=%s",
-                                     len(data), data[9] if len(data) > 9 else "?")
-                        _first_frame_logged = True
-                    i = 0
-                    apiVersion = 0
-                    counter = 0
-                    if data[9] == 1: #api version 1
-                        i = 16
-                        apiVersion = 1
-                        counter = len(data)
-                    elif data[9] == 2: #api version 1
-                        i = 52
-                        apiVersion = 2
-                        counter = len(group.getV2Api()["channels"]) * 7 + 52
-                    channels = {}
-                    while (i < counter):
-                        light = None
-                        r,g,b = 0,0,0
-                        bri = 0
-                        if apiVersion == 1:
-                            if (data[i+1] * 256 + data[i+2]) in channels:
-                                channels[data[i+1] * 256 + data[i+2]] += 1
-                            else:
-                                channels[data[i+1] * 256 + data[i+2]] = 0
-                            if data[i] == 0:  # Type of device 0x00 = Light
-                                if data[i+1] * 256 + data[i+2] == 0:
-                                    break
-                                light = lights_v1[data[i+1] * 256 + data[i+2]]
-                            elif data[i] == 1:  # Type of device Gradient Strip
-                                light = findGradientStrip(group)
-                            if data[14] == 0: #rgb colorspace
-                                r = int((data[i+3] * 256 + data[i+4]) / 256)
-                                g = int((data[i+5] * 256 + data[i+6]) / 256)
-                                b = int((data[i+7] * 256 + data[i+8]) / 256)
-                            elif data[14] == 1: #cie colorspace
-                                x = (data[i+3] * 256 + data[i+4]) / 65535
-                                y = (data[i+5] * 256 + data[i+6]) / 65535
-                                bri = int((data[i+7] * 256 + data[i+8]) / 256)
-                                r, g, b = convert_xy(x, y, bri)
-                        elif apiVersion == 2:
-                            light = lights_v2[data[i]]["light"]
-                            if data[14] == 0: #rgb colorspace
-                                r = int((data[i+1] * 256 + data[i+2]) / 256)
-                                g = int((data[i+3] * 256 + data[i+4]) / 256)
-                                b = int((data[i+5] * 256 + data[i+6]) / 256)
-                            elif data[14] == 1: #cie colorspace
-                                x = (data[i+1] * 256 + data[i+2]) / 65535
-                                y = (data[i+3] * 256 + data[i+4]) / 65535
-                                bri = int((data[i+5] * 256 + data[i+6]) / 256)
-                                r, g, b = convert_xy(x, y, bri)
-                        if light == None:
-                            logging.info("error in light identification")
-                            break
-                        logging.debug("Frame: " + str(frameID) + " Light:" + str(light.name) + " RED: " + str(r) + ", GREEN: " + str(g) + ", BLUE: " + str(b) )
-                        # Track per-light transition deltas for summary logging (debug only)
-                        if logManager.logger.logLevel <= _logging.DEBUG:
-                            lid = light.id_v1
-                            prev = _light_prev_state.get(lid)
-                            bri_val = int((r + g + b) / 3) if bri == 0 else bri
-                            if prev:
-                                dr = abs(r - prev[0])
-                                dg = abs(g - prev[1])
-                                db = abs(b - prev[2])
-                                dbri = abs(bri_val - prev[3])
-                                if dr > 0 or dg > 0 or db > 0 or dbri > 0:
-                                    logging.debug("Transition  Light:%s  ΔRGB:(%+d,%+d,%+d)  ΔBri:%+d  interval:%.1fms",
-                                                 light.name, r - prev[0], g - prev[1], b - prev[2],
-                                                 bri_val - prev[3], frame_interval_ms)
-                                    _light_frame_count[lid] = _light_frame_count.get(lid, 0) + 1
-                            _light_prev_state[lid] = (r, g, b, bri_val)
-                        proto = light.protocol
-                        if r == 0 and  g == 0 and  b == 0:
-                            light.state["on"] = False
+                for entry in entries:
+                    x = y = None
+                    bri = 0
+                    if api == 2:
+                        cid, c1, c2, c3 = entry
+                        ref = v2_channels.get(cid)
+                        if ref is None:
+                            stats.bad += 1
+                            continue
+                        light = ref["light"]
+                        light_nr = ref["lightNr"]
+                        dev_type = 0
+                        dev_id = cid
+                    else:
+                        dev_type, dev_id, c1, c2, c3 = entry
+                        light_nr = 0
+                        if dev_type == 0:
+                            if dev_id == 0:
+                                break
+                            light = lights_v1.get(dev_id)
+                        elif dev_type == 1:
+                            light = findGradientStrip(group)
+                            if light == "not found":
+                                light = None
                         else:
-                            if bri == 0:
-                                light.state.update({"on": True, "bri": int((r + g + b) / 3), "xy": convert_rgb_xy(r, g, b), "colormode": "xy"})
+                            light = None
+                        if light is None:
+                            stats.bad += 1
+                            continue
+                    if colorspace == entertainment_stream.COLORSPACE_RGB:
+                        r, g, b = c1 >> 8, c2 >> 8, c3 >> 8
+                    else:
+                        x = c1 / 65535
+                        y = c2 / 65535
+                        bri = c3 >> 8
+                        r, g, b = convert_xy(x, y, bri)
+                    proto = light.protocol
+                    if proto == "wled" and light.id_v1 in wled_zones:
+                        sender, start, count = wled_zones[light.id_v1]
+                        sender.fill(start, count, (r, g, b))
+                        # The light state only serves apps; at most twice a second.
+                        if t_read - state_updated_at.get(light.id_v1, 0.0) >= 0.5:
+                            state_updated_at[light.id_v1] = t_read
+                            _update_light_state(light, r, g, b, bri, x, y)
+                        continue
+                    _update_light_state(light, r, g, b, bri, x, y)
+                    if proto in ["native", "native_multi", "native_single"]:
+                        if light.protocol_cfg["ip"] not in nativeLights:
+                            nativeLights[light.protocol_cfg["ip"]] = {}
+                        if light.modelid in ["LCX001", "LCX002", "LCX003", "915005987201", "LCX004"]:
+                            if api == 1:
+                                if dev_type == 1:  # individual strip address
+                                    nativeLights[light.protocol_cfg["ip"]][dev_id] = [r, g, b]
+                                else:
+                                    for segment in range(7):
+                                        nativeLights[light.protocol_cfg["ip"]][segment] = [r, g, b]
                             else:
-                                light.state.update({"on": True, "bri": bri, "xy": [x, y], "colormode": "xy"})
-                            #logging.debug("in X: " + str(x) + " Y: " + str(y) + " B: " + str(bri))
-                            #logging.debug("st X: " + str(light.state["xy"][0]) + " Y: " + str(light.state["xy"][1]) + " B: " + str(light.state["bri"]))
-                            #logging.debug("co XY: " + str(convert_rgb_xy(r, g, b)) + " B: " + str((r + g + b) / 3))
-                        if proto in ["native", "native_multi", "native_single"]:
-                            if light.protocol_cfg["ip"] not in nativeLights:
-                                nativeLights[light.protocol_cfg["ip"]] = {}
-                            if apiVersion == 1:
-                                if light.modelid in ["LCX001", "LCX002", "LCX003", "915005987201", "LCX004"]:
-                                    if data[i] == 1: # individual strip address
-                                        nativeLights[light.protocol_cfg["ip"]][data[i+1] * 256 + data[i+2]] = [r, g, b]
-                                    elif data[i] == 0: # individual strip address
-                                        for x in range(7):
-                                            nativeLights[light.protocol_cfg["ip"]][x] = [r, g, b]
-                                else:
-                                    nativeLights[light.protocol_cfg["ip"]][light.protocol_cfg["light_nr"] - 1] = [r, g, b]
-
-                            elif apiVersion == 2:
-                                if light.modelid in ["LCX001", "LCX002", "LCX003", "915005987201", "LCX004"]:
-                                    nativeLights[light.protocol_cfg["ip"]][lights_v2[data[i]]["lightNr"]] = [r, g, b]
-                                else:
-                                    nativeLights[light.protocol_cfg["ip"]][light.protocol_cfg["light_nr"] - 1] = [r, g, b]
-                        elif proto == "esphome":
-                            if light.protocol_cfg["ip"] not in esphomeLights:
-                                esphomeLights[light.protocol_cfg["ip"]] = {}
-                            bri = int(max(r,g,b))
-                            esphomeLights[light.protocol_cfg["ip"]]["color"] = [r, g, b, bri]
-                        elif proto == "mqtt":
-                            operation = skipSimilarFrames(light.id_v1, light.state["xy"], light.state["bri"])
-                            if operation == 1:
-                                mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"brightness": light.state["bri"], "transition": 0.2})})
-                            elif operation == 2:
-                                mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"color": {"x": light.state["xy"][0], "y": light.state["xy"][1]}, "transition": 0.15})})
-                        elif proto == "yeelight":
-                            enableMusic(light.protocol_cfg["ip"], host_ip)
-                            c = YeelightConnections[light.protocol_cfg["ip"]]
-                            operation = skipSimilarFrames(light.id_v1, light.state["xy"], light.state["bri"])
-                            if operation == 1:
-                                c.command("set_bright", [int(light.state["bri"] / 2.55), "smooth", 200])
-                                #c.command("set_bright", [int(bridgeConfig["lights"][str(lightId)]["state"]["bri"] / 2.55), "sudden", 0])
-
-                            elif operation == 2:
-                                c.command("set_rgb", [(r * 65536) + (g * 256) + b, "smooth", 200])
-                                #c.command("set_rgb", [(r * 65536) + (g * 256) + b, "sudden", 0])
-                        elif proto == "wled":
-                            if light.protocol_cfg["ip"] not in wledLights:
-                                wledLights[light.protocol_cfg["ip"]] = {}
-                            if light.protocol_cfg["segmentId"] not in wledLights[light.protocol_cfg["ip"]]:
-                                wledLights[light.protocol_cfg["ip"]][light.protocol_cfg["segmentId"]] = {}
-                                wledLights[light.protocol_cfg["ip"]][light.protocol_cfg["segmentId"]]["ledCount"] = light.protocol_cfg["ledCount"]
-                                wledLights[light.protocol_cfg["ip"]][light.protocol_cfg["segmentId"]]["start"] = light.protocol_cfg["segment_start"]
-                                wledLights[light.protocol_cfg["ip"]][light.protocol_cfg["segmentId"]]["udp_port"] = light.protocol_cfg["udp_port"]
-                            wledLights[light.protocol_cfg["ip"]][light.protocol_cfg["segmentId"]]["color"] = [r, g, b]
-                        elif proto == "hue" and int(light.protocol_cfg["id"]) in hueGroupLights:
-                            hueGroupLights[int(light.protocol_cfg["id"])] = [r,g,b]
+                                nativeLights[light.protocol_cfg["ip"]][light_nr] = [r, g, b]
                         else:
-                            if light not in non_UDP_lights:
-                                non_UDP_lights.append(light)
+                            nativeLights[light.protocol_cfg["ip"]][light.protocol_cfg["light_nr"] - 1] = [r, g, b]
+                    elif proto == "esphome":
+                        if light.protocol_cfg["ip"] not in esphomeLights:
+                            esphomeLights[light.protocol_cfg["ip"]] = {}
+                        esphomeLights[light.protocol_cfg["ip"]]["color"] = [r, g, b, int(max(r, g, b))]
+                    elif proto == "mqtt":
+                        operation = skipSimilarFrames(light.id_v1, light.state["xy"], light.state["bri"])
+                        if operation == 1:
+                            mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"brightness": light.state["bri"], "transition": 0.2})})
+                        elif operation == 2:
+                            mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"color": {"x": light.state["xy"][0], "y": light.state["xy"][1]}, "transition": 0.15})})
+                    elif proto == "yeelight":
+                        enableMusic(light.protocol_cfg["ip"], host_ip)
+                        c = YeelightConnections[light.protocol_cfg["ip"]]
+                        operation = skipSimilarFrames(light.id_v1, light.state["xy"], light.state["bri"])
+                        if operation == 1:
+                            c.command("set_bright", [int(light.state["bri"] / 2.55), "smooth", 200])
+                        elif operation == 2:
+                            c.command("set_rgb", [(r * 65536) + (g * 256) + b, "smooth", 200])
+                    elif proto == "hue" and int(light.protocol_cfg["id"]) in hueGroupLights:
+                        hueGroupLights[int(light.protocol_cfg["id"])] = [r, g, b]
+                    elif light not in non_UDP_lights:
+                        non_UDP_lights.append(light)
 
-                        frameID += 1
-                        if frameID == 25:
-                            frameID = 1
-                        if apiVersion == 1:
-                            i = i + 9
-                        elif  apiVersion == 2:
-                            i = i + 7
+                if nativeLights:
+                    for ip in nativeLights.keys():
+                        udpmsg = bytearray()
+                        for light_index in nativeLights[ip].keys():
+                            udpmsg += bytes([light_index]) + bytes(nativeLights[ip][light_index][:3])
+                        _udp_socket().sendto(udpmsg, (ip.split(":")[0], 2100))
+                if esphomeLights:
+                    for ip in esphomeLights.keys():
+                        _udp_socket().sendto(bytes([0]) + bytes(esphomeLights[ip]["color"]), (ip.split(":")[0], 2100))
+                if mqttLights:
+                    auth = None
+                    if bridgeConfig["config"]["mqtt"]["mqttUser"] != "" and bridgeConfig["config"]["mqtt"]["mqttPassword"] != "":
+                        auth = {'username': bridgeConfig["config"]["mqtt"]["mqttUser"], 'password': bridgeConfig["config"]["mqtt"]["mqttPassword"]}
+                    publish.multiple(mqttLights, hostname=bridgeConfig["config"]["mqtt"]["mqttServer"], port=bridgeConfig["config"]["mqtt"]["mqttPort"], auth=auth)
+                if hueGroupLights:
+                    h.send(hueGroupLights, hueGroup)
+                if non_UDP_lights:
+                    non_UDP_update_counter %= len(non_UDP_lights)
+                    updateNonUdpLight(non_UDP_lights[non_UDP_update_counter])
+                    non_UDP_update_counter += 1
 
-                    if len(nativeLights) != 0:
-                        for ip in nativeLights.keys():
-                            udpmsg = bytearray()
-                            for light in nativeLights[ip].keys():
-                                udpmsg += bytes([light]) + bytes([nativeLights[ip][light][0]]) + bytes([nativeLights[ip][light][1]]) + bytes([nativeLights[ip][light][2]])
-                            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) # UDP
-                            sock.sendto(udpmsg, (ip.split(":")[0], 2100))
-                    if len(esphomeLights) != 0:
-                        for ip in esphomeLights.keys():
-                            udpmsg = bytearray()
-                            udpmsg += bytes([0]) + bytes([esphomeLights[ip]["color"][0]]) + bytes([esphomeLights[ip]["color"][1]]) + bytes([esphomeLights[ip]["color"][2]]) + bytes([esphomeLights[ip]["color"][3]])
-                            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) # UDP
-                            sock.sendto(udpmsg, (ip.split(":")[0], 2100))
-                    if len(mqttLights) != 0:
-                        auth = None
-                        if bridgeConfig["config"]["mqtt"]["mqttUser"] != "" and bridgeConfig["config"]["mqtt"]["mqttPassword"] != "":
-                            auth = {'username':bridgeConfig["config"]["mqtt"]["mqttUser"], 'password':bridgeConfig["config"]["mqtt"]["mqttPassword"]}
-                        publish.multiple(mqttLights, hostname=bridgeConfig["config"]["mqtt"]["mqttServer"], port=bridgeConfig["config"]["mqtt"]["mqttPort"], auth=auth)
-                    if len(wledLights) != 0:
-                        wled_udpmode = 4 #DNRGB mode
-                        wled_secstowait = 2
-                        for ip in wledLights.keys():
-                            for segments in wledLights[ip]:
-                                udphead = bytes([wled_udpmode, wled_secstowait])
-                                start_seg = wledLights[ip][segments]["start"].to_bytes(2,"big")
-                                color = bytes(wledLights[ip][segments]["color"] * int(wledLights[ip][segments]["ledCount"]))
-                                udpdata = udphead+start_seg+color
-                                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                                sock.sendto(udpdata, (ip.split(":")[0], wledLights[ip][segments]["udp_port"]))
-                    if len(hueGroupLights) != 0:
-                        if logManager.logger.logLevel <= _logging.DEBUG:
-                            _hue_send_count += 1
-                            if _hue_send_count % 30 == 1:  # sample ~every 30 frames (~0.5s at 56fps)
-                                logging.debug("Hue relay: sending 1 batch DTLS frame with %d light(s) to bridge %s (frame #%d)",
-                                             len(hueGroupLights), bridgeConfig["config"]["hue"]["ip"], _hue_send_count)
-                        h.send(hueGroupLights, hueGroup)
-                    if len(non_UDP_lights) != 0:
-                        light = non_UDP_lights[non_UDP_update_counter]
-                        updateNonUdpLight(light)
-                        non_UDP_update_counter = non_UDP_update_counter + 1 if non_UDP_update_counter < len(non_UDP_lights)-1 else 0
-
-                    fps_frame_count += 1
-                    if prev_frame_time > 0 and new_frame_time - prev_frame_time >= 1:
-                        fps = fps_frame_count / (new_frame_time - prev_frame_time)
-                        logging.info("Entertainment FPS: %.1f", fps)
-                        prev_frame_time = new_frame_time
-                        fps_frame_count = 0
-                    elif prev_frame_time == 0:
-                        prev_frame_time = new_frame_time
-                        fps_frame_count = 0
+            # One packet per WLED device for the newest frame of this read
+            # (a backlog of several frames is not replayed).
+            for sender in wled_senders.values():
+                if sender.send(now=t_read):
+                    stats.sent += 1
                 else:
-                    logging.info("HueStream was missing in the frame, client disconnected")
-                    break
+                    stats.skipped += 1
+            stats.bad += reader.bad_frames
+            reader.bad_frames = 0
+            stats.frame(t_read, time.monotonic(), len(frames))
+            report = stats.maybe_report(t_read)
+            if report:
+                logging.info("%s, %d send errors in total", report,
+                             sum(sender.errors for sender in wled_senders.values()))
     except Exception as e:
         logging.error("Entertainment Service error, stopping server and clearing state: %s", e, exc_info=True)
+    finally:
+        for sender in wled_senders.values():
+            sender.close()
+        final = stats.snapshot()
+        if final["frames"]:
+            logging.info("entertainment: stream ended, last %ss: %s fps, %s dropped, largest gap %s ms",
+                         final["seconds"], final["fps"], final["bad_frames"], final["max_gap_ms"])
+
+
+def _wait_udp_bound(port, timeout):
+    """Wait until a process has bound UDP ``port`` (Linux: /proc/net/udp).
+
+    Returns True once it is bound. Without /proc (macOS) it waits a short,
+    fixed time instead.
+    """
+    suffix = ":%04X" % port
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with open("/proc/net/udp") as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) > 1 and parts[1].endswith(suffix):
+                        return True
+        except OSError:
+            time.sleep(0.05)
+            return False
+        time.sleep(0.01)
+    return False
+
+
+def _signal_ready(group):
+    """Release a start request that waits for the DTLS server (see v2restapi)."""
+    ready = group.stream.pop("_ready", None)
+    if ready is not None:
+        ready.set()
+
+
+def _chunk_reader(stream):
+    """Return a function that reads whatever is in the pipe (one os.read), without waiting for a fixed length."""
+    try:
+        fd = stream.fileno()
+        return lambda: os.read(fd, 65536)
+    except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
+        reader = getattr(stream, "read1", None) or stream.read
+        return lambda: reader(65536)
+
+
+def _update_light_state(light, r, g, b, bri, x, y):
+    """Keep the light state for apps up to date (black means off)."""
+    if r == 0 and g == 0 and b == 0:
+        light.state["on"] = False
+    elif x is None:
+        light.state.update({"on": True, "bri": int((r + g + b) / 3), "xy": convert_rgb_xy(r, g, b), "colormode": "xy"})
+    else:
+        light.state.update({"on": True, "bri": bri, "xy": [x, y], "colormode": "xy"})
+
+
+_UDP_SOCKET = None
+
+
+def _udp_socket():
+    """One shared UDP socket for native and ESPHome lights instead of a new one per packet."""
+    global _UDP_SOCKET
+    if _UDP_SOCKET is None:
+        _UDP_SOCKET = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    return _UDP_SOCKET
+
 
 def enableMusic(ip, host_ip):
     if ip in YeelightConnections:

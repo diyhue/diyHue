@@ -8,8 +8,7 @@ from flask_restful import Resource
 from flask import request
 from services.entertainment import entertainmentService
 from services.updateManager import bridge_software_version
-from threading import Thread
-from time import sleep
+from threading import Thread, Event
 from functions.core import nextFreeId
 from datetime import datetime, timezone
 from functions.scripts import behaviorScripts
@@ -19,6 +18,9 @@ from functions.daylightSensor import daylightSensor
 logging = logManager.logger.get_logger(__name__)
 
 bridgeConfig = configManager.bridgeConfig.yaml_config
+
+# Longest wait of an entertainment start for the DTLS server (was a fixed 1 s).
+ENTERTAINMENT_READY_TIMEOUT = 1.0
 
 v2Resources = {"light": {}, "scene": {}, "smart_scene": {}, "grouped_light": {}, "room": {}, "zone": {
 }, "entertainment": {}, "entertainment_configuration": {}, "zigbee_connectivity": {}, "zigbee_device_discovery": {}, "device": {}, "device_power": {},
@@ -713,9 +715,14 @@ class ClipV2ResourceId(Resource):
                     if not object.stream["active"]:
                         logging.info("start hue entertainment")
                         object.update_attr({"stream": {"active": True, "owner": authorisation["user"].username, "proxymode": "auto", "proxynode": "/bridge"}})
+                        # Answer once the DTLS server listens (the worker sets
+                        # the event): the client sends its ClientHello right
+                        # after this answer.
+                        ready = Event()
+                        object.stream["_ready"] = ready
                         Thread(target=entertainmentService, args=[
                                object, authorisation["user"]]).start()
-                        sleep(1)
+                        ready.wait(ENTERTAINMENT_READY_TIMEOUT)
                 elif putDict["action"] == "stop":
                     logging.info("stop entertainment")
                     # active False ends the worker even if _proc is not stored yet.
