@@ -14,7 +14,7 @@ from flask_restful import Resource
 from flask import request
 from functions.rules import rulesProcessor
 from services.entertainment import entertainmentService
-from services.updateManager import githubCheck, versionCheck, githubInstall
+from services.updateManager import githubCheck, versionCheck, githubInstall, v1_apiversion
 from werkzeug.security import generate_password_hash
 
 try:
@@ -55,7 +55,7 @@ def authorize(username, resource='', resourceId='', resourceParam=''):
 def buildConfig():
     result = staticConfig()
     config = bridgeConfig["config"]
-    result.update({"Hue Essentials key": config["Hue Essentials key"], "Remote API enabled": config["Remote API enabled"], "apiversion": config["apiversion"], "bridgeid": config["bridgeid"],
+    result.update({"Hue Essentials key": config["Hue Essentials key"], "Remote API enabled": config["Remote API enabled"], "apiversion": v1_apiversion(config["apiversion"], config["swversion"]), "bridgeid": config["bridgeid"],
                    "ipaddress": config["ipaddress"], "netmask": config["netmask"], "gateway": config["gateway"], "mac": config["mac"], "name": config["name"], "swversion": config["swversion"],
                    "swupdate2": config["swupdate2"], "timezone": config["timezone"], "discovery": config["discovery"]})
     result["UTC"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
@@ -107,7 +107,7 @@ class NewUser(Resource):
 class ShortConfig(Resource):
     def get(self):
         config = bridgeConfig["config"]
-        return {"apiversion": config["apiversion"], "bridgeid": config["bridgeid"], "datastoreversion": staticConfig()["datastoreversion"], "factorynew": False, "mac": config["mac"], "modelid": "BSB002", "name": config["name"], "replacesbridgeid": None, "starterkitid": "", "swversion": config["swversion"]}
+        return {"apiversion": v1_apiversion(config["apiversion"], config["swversion"]), "bridgeid": config["bridgeid"], "datastoreversion": staticConfig()["datastoreversion"], "factorynew": False, "mac": config["mac"], "modelid": "BSB002", "name": config["name"], "replacesbridgeid": None, "starterkitid": "", "swversion": config["swversion"]}
 
 
 class EntireConfig(Resource):
@@ -142,7 +142,7 @@ class ResourceElements(Resource):
         elif resource == "config":
             config = bridgeConfig["config"]
 
-            return {"name": config["name"], "datastoreversion": staticConfig()["datastoreversion"], "swversion": config["swversion"], "apiversion": config["apiversion"], "mac": config["mac"], "bridgeid": config["bridgeid"], "factorynew": False, "replacesbridgeid": None, "modelid": staticConfig()["modelid"], "starterkitid": ""}
+            return {"name": config["name"], "datastoreversion": staticConfig()["datastoreversion"], "swversion": config["swversion"], "apiversion": v1_apiversion(config["apiversion"], config["swversion"]), "mac": config["mac"], "bridgeid": config["bridgeid"], "factorynew": False, "replacesbridgeid": None, "modelid": staticConfig()["modelid"], "starterkitid": ""}
         return [{"error": {"type": 1, "address": "/", "description": "unauthorized user"}}]
 
     def post(self, username, resource):

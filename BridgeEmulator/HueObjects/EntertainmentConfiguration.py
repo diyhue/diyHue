@@ -1,8 +1,9 @@
 import uuid
 import logManager
 import weakref
+import configManager
 from datetime import datetime, timezone
-from HueObjects import genV2Uuid, v1StateToV2, v2StateToV1, setGroupAction, StreamEvent
+from HueObjects import genV2Uuid, v1StateToV2, v2StateToV1, setGroupAction, StreamEvent, bridgeEntertainmentId
 
 logging = logManager.logger.get_logger(__name__)
 
@@ -12,7 +13,6 @@ class EntertainmentConfiguration():
             data["id_v1"]
         self.id_v1 = data["id_v1"]
         self.id_v2 = data["id_v2"] if "id_v2" in data else genV2Uuid()
-        self.configuration_type = data["configuration_type"] if "configuration_type" in data else "3dspace"
         self.lights = []
         self.action = {"on": False, "bri": 100, "hue": 0, "sat": 254, "effect": "none", "xy": [
             0.0, 0.0], "ct": 153, "alert": "none", "colormode": "xy"}
@@ -116,7 +116,7 @@ class EntertainmentConfiguration():
         result["recycle"] = False
         class_type = "TV"
         if self.configuration_type == "3dspace":
-            class_type == "Free"
+            class_type = "Free"
         result["class"] = class_type
         result["action"] = self.action
 
@@ -145,6 +145,7 @@ class EntertainmentConfiguration():
                                      "y": 0.800000011920929, "z": 0.0},
                                  {"x": 0.4000000059604645, "y": 0.800000011920929, "z": -0.4000000059604645}]
 
+        bridgeid = configManager.bridgeConfig.yaml_config.get("config", {}).get("bridgeid")
         result = {
             "configuration_type": self.configuration_type,
             "locations": {
@@ -154,11 +155,12 @@ class EntertainmentConfiguration():
                 "name": self.name
             },
             "id_v1": "/groups/" + self.id_v1,
+            # In mode auto the bridge itself is the stream proxy, as on a real
+            # bridge; clients reject a light's entertainment service here.
             "stream_proxy": {
                 "mode": "auto",
                 "node": {
-                    "rid": str(uuid.uuid5(
-                        uuid.NAMESPACE_URL, self.lights[0]().id_v2 + 'entertainment')) if len(self.lights) > 0 else None,
+                    "rid": bridgeEntertainmentId(bridgeid) if bridgeid else None,
                     "rtype": "entertainment"
                 }
             },
@@ -246,7 +248,7 @@ class EntertainmentConfiguration():
 
     def save(self):
         result = {"id_v2": self.id_v2, "name": self.name, "configuration_type": self.configuration_type,
-                  "lights": [], "action": self.action, "type": self.type, "configuration_type": self.configuration_type}
+                  "lights": [], "action": self.action, "type": self.type}
         for light in self.lights:
             if light():
                 result["lights"].append(light().id_v1)
