@@ -1,12 +1,46 @@
 import uuid
 import logManager
 import random
+import queue
+import threading
+from collections import deque
 
 logging = logManager.logger.get_logger(__name__)
 
-eventstream = []
+# Event stream fan-out: every connected /eventstream client gets its own queue
+# (subscribeEvents) and StreamEvent puts each event into all of them, so no
+# client misses an event or gets one twice and nothing has to poll.
+# SimpleQueue instead of Queue: StreamEvent is also called from __del__, which
+# garbage collection can run in the middle of another put, and only SimpleQueue
+# is reentrant there. The bound is kept by dropping the oldest event.
+EVENT_QUEUE_SIZE = 1000
+_subscribers = ()  # replaced, never mutated: StreamEvent iterates without a lock
+_subscribersLock = threading.Lock()
+
+# Bounded history of the latest events (tests, diagnostics); not used for delivery.
+eventstream = deque(maxlen=200)
+
 def StreamEvent(message):
     eventstream.append(message)
+    for events in _subscribers:
+        while events.qsize() >= EVENT_QUEUE_SIZE:  # slow client: drop the oldest, never block
+            try:
+                events.get_nowait()
+            except queue.Empty:
+                break
+        events.put(message)
+
+def subscribeEvents():
+    global _subscribers
+    events = queue.SimpleQueue()
+    with _subscribersLock:
+        _subscribers = _subscribers + (events,)
+    return events
+
+def unsubscribeEvents(events):
+    global _subscribers
+    with _subscribersLock:
+        _subscribers = tuple(q for q in _subscribers if q is not events)
 
 def v1StateToV2(v1State):
     v2State = {}
