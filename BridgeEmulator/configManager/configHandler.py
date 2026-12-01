@@ -14,6 +14,7 @@ import shutil
 from copy import deepcopy
 from HueObjects import Light, Group, EntertainmentConfiguration, Scene, ApiUser, Rule, ResourceLink, Schedule, Sensor, BehaviorInstance, SmartScene
 from sensors.sensor_types import SUB_SENSOR_TYPES
+from functions.core import hideClientKeys
 try:
     from time import tzset
 except ImportError:
@@ -163,7 +164,7 @@ class Config:
 
     def load_config(self):
         if self.yaml_config is None:
-            self.yaml_config = {"apiUsers": {}, "lights": {}, "groups": {}, "scenes": {}, "config": {}, "rules": {}, "resourcelinks": {}, "schedules": {}, "sensors": {}, "behavior_instance": {}, "geofence_clients": {}, "smart_scene": {}, "temp": {"eventstream": [], "scanResult": {"lastscan": "none"}, "detectedLights": [], "gradientStripLights": {}}}
+            self.yaml_config = {"apiUsers": {}, "lights": {}, "groups": {}, "scenes": {}, "config": {}, "rules": {}, "resourcelinks": {}, "schedules": {}, "sensors": {}, "behavior_instance": {}, "geofence_clients": {}, "smart_scene": {}, "temp": {"scanResult": {"lastscan": "none"}, "detectedLights": [], "gradientStripLights": {}}}
         else:
             # Mutate in-place so captured module-global references stay valid
             # (restful.py:26, v2restapi.py:20, scheduler.py:15, etc.)
@@ -172,7 +173,7 @@ class Config:
                 "apiUsers": {}, "lights": {}, "groups": {}, "scenes": {},
                 "config": {}, "rules": {}, "resourcelinks": {}, "schedules": {},
                 "sensors": {}, "behavior_instance": {}, "geofence_clients": {},
-                "smart_scene": {}, "temp": {"eventstream": [], "scanResult": {"lastscan": "none"}, "detectedLights": [], "gradientStripLights": {}}
+                "smart_scene": {}, "temp": {"scanResult": {"lastscan": "none"}, "detectedLights": [], "gradientStripLights": {}}
             })
 
         # load config
@@ -666,6 +667,7 @@ class Config:
             debug["alarm"]["email"] = "privately"
         if debug["govee"]["enabled"] or "api_key" in debug["govee"]:
             debug["govee"]["api_key"] = "privately"
+        hideClientKeys(debug)  # entertainment.client_key is the DTLS PSK
         info = {}
         info["OS"] = os.uname().sysname
         info["Architecture"] = os.uname().machine

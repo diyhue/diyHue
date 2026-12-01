@@ -330,7 +330,7 @@ class RestorationTests(unittest.TestCase):
                 before = deepcopy(self.light.state)
                 module = restful if api == "v1" else v2restapi
                 with patch.object(module, "Thread") as thread, \
-                        patch.object(v2restapi, "sleep"), \
+                        patch.object(v2restapi, "ENTERTAINMENT_READY_TIMEOUT", 0), \
                         patch.object(restful, "rulesProcessor"), \
                         patch.object(v2restapi, "getObject", return_value=self.group), \
                         self.app.test_request_context(method="PUT", json=(

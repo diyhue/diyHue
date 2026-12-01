@@ -5,6 +5,7 @@ from typing import List
 
 import configManager
 import logManager
+from services.remoteApi import _local_base
 
 bridgeConfig = configManager.bridgeConfig.yaml_config
 logging = logManager.logger.get_logger(__name__)
@@ -39,6 +40,22 @@ def bridge_software_version(apiversion: str, swversion: str) -> str:
     if len(parts) >= 2:
         return f"{parts[0]}.{parts[1]}.{build}"
     return f"{apiversion}.{build}"
+
+def v1_apiversion(apiversion: str, swversion: str) -> str:
+    """apiversion reported by the v1 API (/api/config), e.g. 1.78.0.
+
+    Since Philips named the firmware 6.x ("6.1.1978418030"), the versionName no
+    longer carries the v1 API version: a real bridge on 6.5.1978688000 reports
+    apiversion 1.78.0 on v1 and 6.5.1978688000 only as the CLIP v2
+    software_version. The v1 minor is still the two digits after "19" in the
+    build number, as it always was (1.67.0 and 1967054020).
+    """
+    if str(apiversion).startswith("1."):
+        return apiversion
+    build = str(swversion)
+    if len(build) >= 4 and build[:4].isdigit():
+        return f"1.{build[2:4]}.0"
+    return apiversion
 
 def versionCheck() -> None:
     """
@@ -185,7 +202,11 @@ def githubInstall() -> None:
     Install updates from GitHub if they are ready to be installed.
     """
     if bridgeConfig["config"]["swupdate2"]["state"] in ["allreadytoinstall", "anyreadytoinstall"]:
-        subprocess.Popen(f"sh githubInstall.sh {bridgeConfig['config']['ipaddress']} {bridgeConfig['config']['swupdate2']['state']}", shell=True, close_fds=True)
+        # The script calls /save and /restart, which need a web login unless the
+        # request comes from the bridge host itself: give it the local address.
+        args = configManager.runtimeConfig.arg
+        local = _local_base(args["BIND_IP"], args["HTTP_PORT"])
+        subprocess.Popen(f"sh githubInstall.sh {local} {bridgeConfig['config']['swupdate2']['state']}", shell=True, close_fds=True)
         bridgeConfig["config"]["swupdate2"]["state"] = "installing"
 
 def startupCheck() -> None:
