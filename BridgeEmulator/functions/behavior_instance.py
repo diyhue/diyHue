@@ -75,247 +75,308 @@ def findGroup(rid, rtype):
             return obj
     logging.info("Group not found!!!!")
 
+def _noMotionDelay(actionsToExecute):
+    after = actionsToExecute.get("after", {})
+    return after.get("minutes", 0) * 60 + after.get("seconds", 0)
+
+
+def _hasAllOff(actionsToExecute):
+    return any(action["action"] == "all_off" for action in actionsToExecute.get("recall_single", []))
+
+
 def threadNoMotion(actionsToExecute, device, group):
-    secondsCounter = 0
-    if "after" in actionsToExecute:
-        if "minutes" in actionsToExecute["after"]:
-            secondsCounter = actionsToExecute["after"]["minutes"] * 60
-        if "seconds" in actionsToExecute["after"]:
-            secondsCounter += actionsToExecute["after"]["seconds"]
+    secondsCounter = _noMotionDelay(actionsToExecute)
     while device.state["presence"] == False:
-        if secondsCounter == 0:
-            if "recall_single" in actionsToExecute:
-                for action in actionsToExecute["recall_single"]:
-                    if action["action"] == "all_off":
-                        group.setV1Action({"on": False, "transistiontime": 100})
-                        logging.info("No motion, turning lights off" )
-                        return       
+        if secondsCounter == 0 and _hasAllOff(actionsToExecute):
+            group.setV1Action({"on": False, "transistiontime": 100})
+            logging.info("No motion, turning lights off" )
+            return
         secondsCounter -= 1
         sleep(1)
     logging.info("Motion detected, cancel the counter..." )
     
 
-def checkBehaviorInstances(device):
-    # Collect all id_v2 values that behavior instances might reference for this device
+SIMPLE_GROUP_ACTIONS = {
+    "all_off": {"on": False},
+    "dim_up": {"bri_inc": +30},
+    "dim_down": {"bri_inc": -30},
+}
+
+# buttonevent % 1000 -> action key, per configuration format.
+NEW_FORMAT_BUTTON_ACTIONS = {
+    0: "on_initial_press",
+    1: "on_long_press",     # hold — fires while held, before release
+    2: "on_short_release",
+    3: "on_long_release",   # hold_release — fires on release after hold
+}
+OLD_FORMAT_BUTTON_ACTIONS = {
+    0: "on_short_press",
+    1: "on_repeat",
+    2: "on_short_release",
+    3: "on_long_press",
+}
+
+
+class _DialEvent:
+    def __init__(self, device):
+        self.direction = device.state.get("direction", "clock_wise")
+        self.step = device.state.get("rotary_step_size", 8)
+        self.transition = device.state.get("rotary_transition", 4)  # centiseconds
+        self.now = monotonic()
+
+
+def _buttonNumber(buttonevent):
+    if buttonevent < 2000:
+        return 1
+    if buttonevent < 3000:
+        return 2
+    if buttonevent < 4000:
+        return 3
+    return 4
+
+
+def _recallScenes(actions):
+    for action in actions:
+        target = action["action"]
+        if "recall" in target and target["recall"]["rtype"] == "scene":
+            callScene(target["recall"]["rid"])
+
+
+def _buttonTimeSlots(slots):
+    return [{"hour": s["start_time"]["hour"], "minute": s["start_time"]["minute"], "actions": s["actions"]} for s in slots]
+
+
+def _motionTimeSlots(slots):
+    allSlots = []
+    for slot in slots:
+        start = slot["start_time"]["time"]
+        actions = {"on_motion": slot["on_motion"], "on_no_motion": slot["on_no_motion"]}
+        allSlots.append({"hour": start["hour"], "minute": start["minute"], "actions": actions})
+    return allSlots
+
+
+def _whereGroups(where):
+    """Yield the group for each "group" entry in where. Can yield None."""
+    for resource in where:
+        if "group" in resource:
+            yield findGroup(resource["group"]["rid"], resource["group"]["rtype"])
+
+
+def _applySimpleAction(group, act):
+    if act in SIMPLE_GROUP_ACTIONS:
+        group.setV1Action(dict(SIMPLE_GROUP_ACTIONS[act]))
+
+
+def _deviceIds(device):
+    """All id_v2 values that a behavior instance can use to reference this device."""
     device_ids = {device.id_v2}
     if device.parent_id_v2:
         device_ids.add(device.parent_id_v2)
-    if device.uniqueid:
-        for sensor in bridgeConfig["sensors"].values():
-            if sensor.uniqueid == device.uniqueid and sensor.type == device.type:
-                device_ids.add(sensor.id_v2)
-    matchedInstances = []
-    for key, instance in bridgeConfig["behavior_instance"].items():
-        if instance.enabled == True:
-            try:
-                if "source" in instance.configuration:
-                    if instance.configuration["source"]["rtype"] == "device" and instance.configuration["source"]["rid"] in device_ids:
-                        matchedInstances.append(instance)
-                elif "device" in instance.configuration:
-                    if instance.configuration["device"]["rtype"] == "device" and instance.configuration["device"]["rid"] in device_ids:
-                        matchedInstances.append(instance)
-            except KeyError:
-                pass
+    if not device.uniqueid:
+        return device_ids
+    for sensor in bridgeConfig["sensors"].values():
+        if sensor.uniqueid == device.uniqueid and sensor.type == device.type:
+            device_ids.add(sensor.id_v2)
+    return device_ids
 
-    for instance in matchedInstances:
-        if device.type == "ZLLSwitch" and "button1" in instance.configuration: # New per-button format (RDM002 / H56)
-            buttonevent = device.state.get("buttonevent")
-            if buttonevent is None:
-                continue
-            if buttonevent < 2000:
-                button_key = "button1"
-            elif buttonevent < 3000:
-                button_key = "button2"
-            elif buttonevent < 4000:
-                button_key = "button3"
-            else:
-                button_key = "button4"
-            if button_key not in instance.configuration:
-                continue
-            button_cfg = instance.configuration[button_key]
-            lastDigit = buttonevent % 1000
-            if lastDigit == 0:
-                buttonAction = "on_initial_press"
-            elif lastDigit == 1:
-                buttonAction = "on_long_press"    # hold — fires while held, before release
-            elif lastDigit == 2:
-                buttonAction = "on_short_release"
-            elif lastDigit == 3:
-                buttonAction = "on_long_release"  # hold_release — fires on release after hold
-            else:
-                continue
-            if buttonAction not in button_cfg:
-                continue
-            action_cfg = button_cfg[buttonAction]
-            where = button_cfg.get("where", [])
-            for resource in where:
-                if "group" not in resource:
-                    continue
-                group = findGroup(resource["group"]["rid"], resource["group"]["rtype"])
-                if group is None:
-                    continue
-                if "time_based_extended" in action_cfg:
-                    any_on = group.update_state()["any_on"]
-                    if any_on and action_cfg["time_based_extended"].get("with_off", {}).get("enabled", False):
-                        group.setV1Action({"on": False})
-                        continue
-                    slots = action_cfg["time_based_extended"].get("slots", [])
-                    allTimes = [{"hour": s["start_time"]["hour"], "minute": s["start_time"]["minute"], "actions": s["actions"]} for s in slots]
-                    actions = findTriggerTime(allTimes)
-                    for action in actions:
-                        if "recall" in action["action"] and action["action"]["recall"]["rtype"] == "scene":
-                            callScene(action["action"]["recall"]["rid"])
-                elif "recall_single_extended" in action_cfg:
-                    cfg = action_cfg["recall_single_extended"]
-                    for action in cfg.get("actions", []):
-                        if "recall" in action["action"] and action["action"]["recall"]["rtype"] == "scene":
-                            callScene(action["action"]["recall"]["rid"])
-                elif "scene_cycle_extended" in action_cfg:
-                    cfg = action_cfg["scene_cycle_extended"]
-                    slots = cfg.get("slots", [])
-                    if slots:
-                        callScene(random.choice(slots)[0]["action"]["recall"]["rid"])
-                elif "action" in action_cfg:
-                    act = action_cfg["action"]
-                    if act == "all_off":
-                        group.setV1Action({"on": False})
-                    elif act == "dim_up":
-                        group.setV1Action({"bri_inc": +30})
-                    elif act == "dim_down":
-                        group.setV1Action({"bri_inc": -30})
 
-        elif device.type == "ZLLSwitch": #Hue dimmer switch (old format)
-            button = None
-            if device.state["buttonevent"] < 2000:
-              button = str(uuid.uuid5(uuid.NAMESPACE_URL, device.id_v2  + 'button1'))
-            elif device.state["buttonevent"] < 3000:
-              button = str(uuid.uuid5(uuid.NAMESPACE_URL, device.id_v2  + 'button2'))
-            elif device.state["buttonevent"] < 4000:
-              button = str(uuid.uuid5(uuid.NAMESPACE_URL, device.id_v2  + 'button3'))
-            else:
-              button = str(uuid.uuid5(uuid.NAMESPACE_URL, device.id_v2  + 'button4'))
-            if button in instance.configuration["buttons"]:
-                lastDigit = device.state["buttonevent"] % 1000
-                buttonAction = None
-                if lastDigit == 0:
-                    buttonAction = "on_short_press"
-                elif lastDigit == 1:
-                    buttonAction = "on_repeat"
-                elif lastDigit == 2:
-                    buttonAction = "on_short_release"
-                elif lastDigit == 3:
-                    buttonAction = "on_long_press"
-                if buttonAction in instance.configuration["buttons"][button]:
-                    if "time_based" in instance.configuration["buttons"][button][buttonAction]:
-                        any_on = False
-                        for resource in instance.configuration["where"]:
-                            if "group" in resource:
-                                group = findGroup(resource["group"]["rid"], resource["group"]["rtype"])
-                                if group.update_state()["any_on"] == True:
-                                    any_on = True
-                                    group.setV1Action({"on": False})
-                        if any_on == True:
-                            return
-                        allTimes = []
-                        for time in instance.configuration["buttons"][button][buttonAction]["time_based"]:
-                            allTimes.append({"hour": time["start_time"]["hour"], "minute": time["start_time"]["minute"], "actions": time["actions"]})
-                        actions = findTriggerTime(allTimes)
-                        for action in actions:
-                            if "recall" in action["action"] and action["action"]["recall"]["rtype"] == "scene":
-                                callScene(action["action"]["recall"]["rid"])
-                    elif "scene_cycle" in instance.configuration["buttons"][button][buttonAction]:
-                        callScene(random.choice(instance.configuration["buttons"][button][buttonAction]["scene_cycle"])[0]["action"]["recall"]["rid"])
-                    elif "action" in instance.configuration["buttons"][button][buttonAction]:
-                        for resource in instance.configuration["where"]:
-                            if "group" in resource:
-                                group = findGroup(resource["group"]["rid"], resource["group"]["rtype"])
-                                if instance.configuration["buttons"][button][buttonAction]["action"] == "all_off":
-                                    group.setV1Action({"on": False})
-                                elif instance.configuration["buttons"][button][buttonAction]["action"] == "dim_up":
-                                    group.setV1Action({"bri_inc": +30})
-                                elif instance.configuration["buttons"][button][buttonAction]["action"] == "dim_down":
-                                    group.setV1Action({"bri_inc": -30})
+def _referencesDevice(instance, device_ids):
+    config = instance.configuration
+    try:
+        if "source" in config:
+            ref = config["source"]
+        elif "device" in config:
+            ref = config["device"]
+        else:
+            return False
+        return ref["rtype"] == "device" and ref["rid"] in device_ids
+    except KeyError:
+        return False
 
-        elif device.type == "ZLLRelativeRotary": # Hue tap dial switch - rotary
-            direction = device.state.get("direction", "clock_wise")
-            step = device.state.get("rotary_step_size", 8)
-            transition = device.state.get("rotary_transition", 4)  # centiseconds
-            rotary_cfg = instance.configuration.get("rotary", {})
-            now = monotonic()
-            for resource in rotary_cfg.get("where", []):
-                if "group" not in resource:
-                    continue
-                group = findGroup(resource["group"]["rid"], resource["group"]["rtype"])
-                if group is None:
-                    continue
-                gid = resource["group"]["rid"]
-                state = group.update_state()
-                any_on = state.get("any_on", False)
-                if direction == "counter_clock_wise":  # dim down
-                    current_bri_pct = state.get("avr_bri", 0) if any_on else 0
-                    if not any_on or current_bri_pct <= 1:
-                        _dial_dimmed_off[gid] = now                 # arm recovery
-                        if rotary_cfg.get("on_dim_off", {}).get("action") == "all_off":
-                            group.setV1Action({"on": False})
-                    else:
-                        cur = round(current_bri_pct / 100 * 254)
-                        inc = rotaryWeberInc(cur, step, up=False)
-                        group.setV1Action({"bri_inc": inc, "transitiontime": transition})
-                elif any_on:  # dim up
-                    cur = round(state.get("avr_bri", 0) / 100 * 254)
-                    inc = rotaryWeberInc(cur, step, up=True)
-                    group.setV1Action({"bri_inc": inc, "transitiontime": transition})
-                elif (now - _dial_dimmed_off.pop(gid, 0)) <= ROTARY_RECOVERY_WINDOW:
-                    # up right after dial-to-off: recover to a minimal level
-                    group.setV1Action({"on": True, "bri": 1, "transitiontime": transition})
-                else:
-                    # up from off: on_dim_on scene / last_on / enum, else on at step
-                    handled = False
-                    for item in rotary_cfg.get("on_dim_on", {}).get("recall_single", []):
-                        act = item.get("action")
-                        if isinstance(act, dict) and act.get("recall", {}).get("rtype") == "scene":
-                            callScene(act["recall"]["rid"])
-                            handled = True
-                        elif act == "last_on":
-                            group.setV1Action({"on": True, "transitiontime": transition})
-                            handled = True
-                        elif act in ("all_off", "home_off"):
-                            group.setV1Action({"on": False})
-                            handled = True
-                        elif act == "do_nothing":
-                            handled = True
-                    if not handled:
-                        group.setV1Action({"on": True, "bri": max(1, step), "transitiontime": transition})
 
-        elif device.type == "ZLLPresence": # Motion Sensor
-            #if "settings" in instance.configuration:
-            #    if "daylight_sensitivity" in instance.configuration["settings"]:
-            #        if instance.configuration["settings"]["daylight_sensitivity"]["dark_threshold"] < device.state["lightlevel"]:
-            #            print("Light ok")
-            #        else:
-            #            print("Light ko")
-            #            return
-            motion = device.state["presence"]
-            any_on = False
-            for resource in instance.configuration["where"]:
-                if "group" in resource:
-                    group = findGroup(resource["group"]["rid"], resource["group"]["rtype"])
-                    if group.update_state()["any_on"] == True:
-                        any_on = True
-            
-            if "timeslots" in instance.configuration["when"]:
-                allSlots = []
-                for slot in instance.configuration["when"]["timeslots"]:
-                    allSlots.append({"hour": slot["start_time"]["time"]["hour"], "minute": slot["start_time"]["time"]["minute"], "actions": {"on_motion": slot["on_motion"], "on_no_motion": slot["on_no_motion"]}})
-                actions = findTriggerTime(allSlots)
-                if motion:
-                    if any_on == False: # motion triggeredand lights are off
-                        if "recall_single" in actions["on_motion"]:
-                            for action in actions["on_motion"]["recall_single"]:
-                                if "recall" in action["action"]:
-                                    if action["action"]["recall"]["rtype"] == "scene":
-                                        callScene(action["action"]["recall"]["rid"])
-                else:
-                    logging.info("no motion")
-                    if any_on:
-                        Thread(target=threadNoMotion, args=[actions["on_no_motion"], device, group]).start()
+def _matchingInstances(device):
+    device_ids = _deviceIds(device)
+    instances = bridgeConfig["behavior_instance"].values()
+    return [i for i in instances if i.enabled == True and _referencesDevice(i, device_ids)]
+
+
+def _newFormatTimeBased(cfg, group):
+    any_on = group.update_state()["any_on"]
+    if any_on and cfg.get("with_off", {}).get("enabled", False):
+        group.setV1Action({"on": False})
+        return
+    allTimes = _buttonTimeSlots(cfg.get("slots", []))
+    _recallScenes(findTriggerTime(allTimes))
+
+
+def _newFormatAction(action_cfg, group):
+    if "time_based_extended" in action_cfg:
+        _newFormatTimeBased(action_cfg["time_based_extended"], group)
+    elif "recall_single_extended" in action_cfg:
+        _recallScenes(action_cfg["recall_single_extended"].get("actions", []))
+    elif "scene_cycle_extended" in action_cfg:
+        slots = action_cfg["scene_cycle_extended"].get("slots", [])
+        if slots:
+            callScene(random.choice(slots)[0]["action"]["recall"]["rid"])
+    elif "action" in action_cfg:
+        _applySimpleAction(group, action_cfg["action"])
+
+
+def _newFormatButton(device, instance):
+    """Per-button configuration format (RDM002 / H56)."""
+    buttonevent = device.state.get("buttonevent")
+    if buttonevent is None:
+        return
+    button_key = "button" + str(_buttonNumber(buttonevent))
+    if button_key not in instance.configuration:
+        return
+    button_cfg = instance.configuration[button_key]
+    buttonAction = NEW_FORMAT_BUTTON_ACTIONS.get(buttonevent % 1000)
+    if buttonAction is None or buttonAction not in button_cfg:
+        return
+    action_cfg = button_cfg[buttonAction]
+    for group in _whereGroups(button_cfg.get("where", [])):
+        if group is not None:
+            _newFormatAction(action_cfg, group)
+
+
+def _oldFormatTimeBased(time_based, where):
+    """Return True when lights were on and are now off."""
+    any_on = False
+    for group in _whereGroups(where):
+        if group.update_state()["any_on"] == True:
+            any_on = True
+            group.setV1Action({"on": False})
+    if any_on:
+        return True
+    _recallScenes(findTriggerTime(_buttonTimeSlots(time_based)))
+    return False
+
+
+def _oldFormatButton(device, instance):
+    """Hue dimmer switch, old configuration format.
+
+    Return True when the caller must not process more behavior instances.
+    """
+    buttonevent = device.state["buttonevent"]
+    button = str(uuid.uuid5(uuid.NAMESPACE_URL, device.id_v2 + 'button' + str(_buttonNumber(buttonevent))))
+    buttons = instance.configuration["buttons"]
+    if button not in buttons:
+        return False
+    buttonAction = OLD_FORMAT_BUTTON_ACTIONS.get(buttonevent % 1000)
+    if buttonAction not in buttons[button]:
+        return False
+    action_cfg = buttons[button][buttonAction]
+    if "time_based" in action_cfg:
+        return _oldFormatTimeBased(action_cfg["time_based"], instance.configuration["where"])
+    if "scene_cycle" in action_cfg:
+        callScene(random.choice(action_cfg["scene_cycle"])[0]["action"]["recall"]["rid"])
+    elif "action" in action_cfg:
+        for group in _whereGroups(instance.configuration["where"]):
+            _applySimpleAction(group, action_cfg["action"])
+    return False
+
+
+def _avrBri254(state):
+    return round(state.get("avr_bri", 0) / 100 * 254)
+
+
+def _dimOnItem(group, act, transition):
+    """Apply one on_dim_on item. Return True when the item is a known action."""
+    if isinstance(act, dict) and act.get("recall", {}).get("rtype") == "scene":
+        callScene(act["recall"]["rid"])
+        return True
+    if act == "last_on":
+        group.setV1Action({"on": True, "transitiontime": transition})
+        return True
+    if act in ("all_off", "home_off"):
+        group.setV1Action({"on": False})
+        return True
+    return act == "do_nothing"
+
+
+def _dialUpFromOff(group, rotary_cfg, dial):
+    """Use on_dim_on (scene, last_on or enum). Else, set the group on at the step level."""
+    handled = False
+    for item in rotary_cfg.get("on_dim_on", {}).get("recall_single", []):
+        if _dimOnItem(group, item.get("action"), dial.transition):
+            handled = True
+    if not handled:
+        group.setV1Action({"on": True, "bri": max(1, dial.step), "transitiontime": dial.transition})
+
+
+def _dialDown(group, gid, state, rotary_cfg, dial):
+    any_on = state.get("any_on", False)
+    if any_on and state.get("avr_bri", 0) > 1:
+        inc = rotaryWeberInc(_avrBri254(state), dial.step, up=False)
+        group.setV1Action({"bri_inc": inc, "transitiontime": dial.transition})
+        return
+    _dial_dimmed_off[gid] = dial.now                 # arm recovery
+    if rotary_cfg.get("on_dim_off", {}).get("action") == "all_off":
+        group.setV1Action({"on": False})
+
+
+def _dialGroup(group, gid, rotary_cfg, dial):
+    state = group.update_state()
+    if dial.direction == "counter_clock_wise":
+        _dialDown(group, gid, state, rotary_cfg, dial)
+    elif state.get("any_on", False):
+        inc = rotaryWeberInc(_avrBri254(state), dial.step, up=True)
+        group.setV1Action({"bri_inc": inc, "transitiontime": dial.transition})
+    elif (dial.now - _dial_dimmed_off.pop(gid, 0)) <= ROTARY_RECOVERY_WINDOW:
+        # up right after dial-to-off: recover to a minimal level
+        group.setV1Action({"on": True, "bri": 1, "transitiontime": dial.transition})
+    else:
+        _dialUpFromOff(group, rotary_cfg, dial)
+
+
+def _rotary(device, instance):
+    """Hue tap dial switch, rotary part."""
+    dial = _DialEvent(device)
+    rotary_cfg = instance.configuration.get("rotary", {})
+    for resource in rotary_cfg.get("where", []):
+        if "group" not in resource:
+            continue
+        group = findGroup(resource["group"]["rid"], resource["group"]["rtype"])
+        if group is not None:
+            _dialGroup(group, resource["group"]["rid"], rotary_cfg, dial)
+
+
+def _presence(device, instance):
+    """Motion sensor."""
+    motion = device.state["presence"]
+    any_on = False
+    for group in _whereGroups(instance.configuration["where"]):
+        if group.update_state()["any_on"] == True:
+            any_on = True
+    if "timeslots" not in instance.configuration["when"]:
+        return
+    actions = findTriggerTime(_motionTimeSlots(instance.configuration["when"]["timeslots"]))
+    if motion:
+        if not any_on and "recall_single" in actions["on_motion"]:
+            _recallScenes(actions["on_motion"]["recall_single"])
+        return
+    logging.info("no motion")
+    if any_on:
+        # group is the last group in "where".
+        Thread(target=threadNoMotion, args=[actions["on_no_motion"], device, group]).start()
+
+
+def _runInstance(device, instance):
+    """Return True when the caller must not process more behavior instances."""
+    if device.type == "ZLLSwitch" and "button1" in instance.configuration:
+        _newFormatButton(device, instance)
+    elif device.type == "ZLLSwitch":
+        return _oldFormatButton(device, instance)
+    elif device.type == "ZLLRelativeRotary":
+        _rotary(device, instance)
+    elif device.type == "ZLLPresence":
+        _presence(device, instance)
+    return False
+
+
+def checkBehaviorInstances(device):
+    for instance in _matchingInstances(device):
+        stop = _runInstance(device, instance)
+        if stop:
+            return

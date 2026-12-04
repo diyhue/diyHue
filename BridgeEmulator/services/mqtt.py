@@ -327,167 +327,238 @@ def renameAndDedupSensors(sensors, friendly_name):
         keeper.protocol_cfg["friendly_name"] = friendly_name
 
 
-def on_message(client, userdata, msg):
-    if bridgeConfig["config"]["mqtt"]["enabled"]:
-        try:
-            current_time =  datetime.now()
-            logging.debug("MQTT: got state message on " + msg.topic)
-            data = json.loads(msg.payload)
-            logging.debug(msg.payload)
-            if msg.topic.startswith(discoveryPrefix + "/light/"):
-                on_autodiscovery_light(msg)
-            elif msg.topic == "zigbee2mqtt/bridge/devices":
-                for key in data:
-                    if "model_id" in key and (key["model_id"] in standardSensors or key["model_id"] in motionSensors): # Sensor is supported
-                        existingByIeee = getSensorsByIeeeAddr(key["ieee_address"]) if "ieee_address" in key else []
-                        if existingByIeee:
-                            # ieee already registered (e.g. user renamed in Z2M):
-                            # rename in place and dedupe rather than adding again.
-                            renameAndDedupSensors(existingByIeee, key["friendly_name"])
-                        elif getObject(key["friendly_name"]) == False: ## Add the new sensor
-                            logging.info("MQTT: Add new mqtt sensor " + key["friendly_name"])
-                            if key["model_id"] in standardSensors:
-                                switchId = None
-                                for sensor_type in sensorTypes[key["model_id"]].keys():
-                                    new_sensor_id = nextFreeId(bridgeConfig, "sensors")
-                                    #sensor_type = sensorTypes[key["model_id"]][sensor]
-                                    uniqueid = convertHexToMac(key["ieee_address"]) + "-01-1000"
-                                    sensorData = {"name": key["friendly_name"], "protocol": "mqtt", "modelid": key["model_id"], "type": sensor_type, "uniqueid": uniqueid,"protocol_cfg": {"friendly_name": key["friendly_name"], "ieeeAddr": key["ieee_address"], "model": key["definition"]["model"]}, "id_v1": new_sensor_id}
-                                    # link the dial to its sibling switch (its
-                                    # automation is configured on the switch device)
-                                    if sensor_type == "ZLLRelativeRotary" and switchId is not None:
-                                        sensorData["parent_id_v2"] = switchId
-                                    sensor = Sensor.Sensor(sensorData)
-                                    bridgeConfig["sensors"][new_sensor_id] = sensor
-                                    if sensor_type == "ZLLSwitch":
-                                        switchId = sensor.id_v2
-                            ### TRADFRI Motion Sensor, Xiaomi motion sensor, etc
-                            elif key["model_id"] in motionSensors:
-                                    logging.info("MQTT: add new motion sensor " + key["model_id"])
-                                    addHueMotionSensor(key["friendly_name"], "mqtt", {"modelid": key["model_id"], "lightSensor": "on", "friendly_name": key["friendly_name"]})
-                            else:
-                                logging.info("MQTT: unsupported sensor " + key["model_id"])
-            elif msg.topic == "zigbee2mqtt/bridge/log":
-                light = getObject(data["meta"]["friendly_name"])
-                if data["type"] == "device_announced":
-                    if light.config["startup"]["mode"] == "powerfail":
-                        logging.info("set last state for " + light.name)
-                        payload = {}
-                        payload["state"] = "ON" if light.state["on"] else "OFF"
-                        client.publish(light.protocol_cfg['command_topic'], json.dumps(payload))
-                elif data["type"] == "zigbee_publish_error":
-                    logging.info(light.name + " is unreachable")
-                    light.state["reachable"] = False
-            else:
-                device_friendlyname = msg.topic[msg.topic.index("/") + 1:]
-                device = getObject(device_friendlyname)
-                if device != False:
-                    if device.getObjectPath()["resource"] == "sensors":
-                        if "battery" in data and isinstance(data["battery"], int):
-                            device.config["battery"] = data["battery"]
-                        if device.config["on"] == False:
-                            return
-                        convertedPayload = {"lastupdated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")}
-                        if ("action" in data and data["action"] == "") or ("click" in data and data["click"] == ""):
-                            return
-                        ### If is a motion sensor update the light level and temperature
-                        if device.modelid in motionSensors:
-                            convertedPayload["presence"] = data["occupancy"]
-                            lightPayload = {"lastupdated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")}
-                            lightSensor = findLightSensor(device)
-                            if "temperature" in data:
-                                tempSensor = findTempSensor(device)
-                                tempSensor.state = {"temperature": int(data["temperature"] * 100), "lastupdated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")}
-                            if "illuminance_lux" in data:
-                                hue_lightlevel = int(10000 * math.log10(data["illuminance_lux"])) if data["illuminance_lux"] != 0 else 0
-                                if hue_lightlevel > lightSensor.config["tholddark"]:
-                                    lightPayload["dark"] = False
-                                else:
-                                    lightPayload["dark"] = True
-                                lightPayload["lightlevel"] = hue_lightlevel
-                            elif lightSensor.protocol_cfg["lightSensor"] == "on":
-                                lightPayload["dark"] = not bridgeConfig["sensors"]["1"].state["daylight"]
-                                if  lightPayload["dark"]:
-                                    lightPayload["lightlevel"] = 6000
-                                else:
-                                    lightPayload["lightlevel"] = 25000
-                            else: # is always dark
-                                lightPayload["dark"] = True
-                                lightPayload["lightlevel"] = 6000
-                            lightPayload["daylight"] = not lightPayload["dark"]
-                            if lightPayload["dark"] != lightSensor.state["dark"]:
-                                lightSensor.dxState["dark"] = current_time
-                            lightSensor.state.update(lightPayload)
-                            # send email if alarm is enabled:
-                            if data["occupancy"] and bridgeConfig["config"]["alarm"]["enabled"] and bridgeConfig["config"]["alarm"]["lasttriggered"] + 300 < current_time.timestamp():
-                                logging.info("Alarm triggered, sending email...")
-                                requests.post("https://diyhue.org/cdn/mailNotify.php", json={"to": bridgeConfig["config"]["alarm"]["email"], "sensor": device.name}, timeout=10)
-                                bridgeConfig["config"]["alarm"]["lasttriggered"] = int(current_time.timestamp())
-                        elif device.modelid in standardSensors:
-                            conv = standardSensors[device.modelid]["dataConversion"]
-                            action = data.get(conv["rootKey"])
-                            if action in conv:
-                                convertedPayload.update(conv[action])
-                            # Rotary dial: carry the real direction + magnitude from
-                            # the Hue 0xFC00 frame (Z2M action_direction/action_time)
-                            # instead of dropping them, so dimming can be proportional.
-                            if "rotaryevent" in convertedPayload:
-                                action = data.get("action", "")
-                                # dial_rotate_* is redundant telemetry for the same
-                                # detent; brightness_step_* is the canonical dim event
-                                # (it carries the device's exact action_step_size).
-                                if action.startswith("dial_rotate_"):
-                                    return
-                                convertedPayload["direction"] = "counter_clock_wise" if "down" in action else "clock_wise"
-                                convertedPayload["rotary_step_size"] = data.get("action_step_size", 8)
-                                # honour the device's own ramp time (seconds -> centiseconds)
-                                if data.get("action_transition_time") is not None:
-                                    convertedPayload["rotary_transition"] = max(1, int(round(data["action_transition_time"] * 100)))
-                                # the dial is a ZLLRelativeRotary sub-sensor that shares
-                                # this friendly_name with the switch; route the event to
-                                # it (its state holds the rotary keys).
-                                if device.type != "ZLLRelativeRotary":
-                                    for _s in bridgeConfig["sensors"].values():
-                                        if _s.protocol == "mqtt" and _s.protocol_cfg.get("friendly_name") == device_friendlyname and _s.type == "ZLLRelativeRotary":
-                                            device = _s
-                                            break
-                        for key in convertedPayload.keys():
-                            if device.state.get(key) != convertedPayload[key]:
-                                device.dxState[key] = current_time
-                        device.state.update(convertedPayload)
-                        logging.debug(convertedPayload)
-                        # Z2M already emits discrete *_hold repeats for these devices,
-                        # so don't also start our own long-press repeat thread.
-                        z2m_sends_hold = device.modelid in standardSensors and any(
-                            k.endswith("_hold") for k in standardSensors[device.modelid]["dataConversion"])
-                        if "buttonevent" in convertedPayload and convertedPayload["buttonevent"] in [1001, 2001, 3001, 4001, 5001] and not z2m_sends_hold:
-                            Thread(target=longPressButton, args=[device, convertedPayload["buttonevent"]]).start()
-                        rulesProcessor(device, current_time)
-                        # Only run automations on a real input event, not on battery/
-                        # OTA-status messages — otherwise the stale buttonevent still in
-                        # state would re-fire the last button's scene on every message.
-                        if "buttonevent" in convertedPayload or "rotaryevent" in convertedPayload:
-                            checkBehaviorInstances(device)
-                    elif device.getObjectPath()["resource"] == "lights":
-                        state = {"reachable": True}
-                        v2State = {}
-                        if "state" in data:
-                            if data["state"] == "ON":
-                                state["on"] = True
-                            else:
-                                state["on"] = False
-                            v2State.update({"on":{"on": state["on"]}})
-                            device.genStreamEvent(v2State)
-                        if "brightness" in data:
-                            state["bri"] = data["brightness"]
-                            v2State.update({"dimming": {"brightness": round(state["bri"] / 2.54, 2)}})
-                            device.genStreamEvent(v2State)
-                        device.state.update(state)
-                        streamGroupEvent(device, v2State)
+LONG_PRESS_EVENTS = (1001, 2001, 3001, 4001, 5001)
 
-                on_state_update(msg)
-        except Exception as e:
-            logging.info("MQTT Exception | " + str(e))
+
+def _utcStamp():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def _isSupportedSensor(key):
+    return "model_id" in key and (key["model_id"] in standardSensors or key["model_id"] in motionSensors)
+
+
+def _addStandardSensors(key):
+    switchId = None
+    for sensor_type in sensorTypes[key["model_id"]].keys():
+        new_sensor_id = nextFreeId(bridgeConfig, "sensors")
+        uniqueid = convertHexToMac(key["ieee_address"]) + "-01-1000"
+        protocol_cfg = {"friendly_name": key["friendly_name"], "ieeeAddr": key["ieee_address"], "model": key["definition"]["model"]}
+        sensorData = {"name": key["friendly_name"], "protocol": "mqtt", "modelid": key["model_id"], "type": sensor_type, "uniqueid": uniqueid, "protocol_cfg": protocol_cfg, "id_v1": new_sensor_id}
+        # link the dial to its sibling switch (its
+        # automation is configured on the switch device)
+        if sensor_type == "ZLLRelativeRotary" and switchId is not None:
+            sensorData["parent_id_v2"] = switchId
+        sensor = Sensor.Sensor(sensorData)
+        bridgeConfig["sensors"][new_sensor_id] = sensor
+        if sensor_type == "ZLLSwitch":
+            switchId = sensor.id_v2
+
+
+def _registerSensor(key):
+    existingByIeee = getSensorsByIeeeAddr(key["ieee_address"]) if "ieee_address" in key else []
+    if existingByIeee:
+        # ieee already registered (e.g. user renamed in Z2M):
+        # rename in place and dedupe rather than adding again.
+        renameAndDedupSensors(existingByIeee, key["friendly_name"])
+        return
+    if getObject(key["friendly_name"]) != False:
+        return
+    logging.info("MQTT: Add new mqtt sensor " + key["friendly_name"])
+    if key["model_id"] in standardSensors:
+        _addStandardSensors(key)
+    else:
+        ### TRADFRI Motion Sensor, Xiaomi motion sensor, etc
+        logging.info("MQTT: add new motion sensor " + key["model_id"])
+        addHueMotionSensor(key["friendly_name"], "mqtt", {"modelid": key["model_id"], "lightSensor": "on", "friendly_name": key["friendly_name"]})
+
+
+def _onBridgeDevices(devices):
+    for key in devices:
+        if _isSupportedSensor(key):
+            _registerSensor(key)
+
+
+def _onBridgeLog(client, data):
+    light = getObject(data["meta"]["friendly_name"])
+    if data["type"] == "device_announced":
+        if light.config["startup"]["mode"] == "powerfail":
+            logging.info("set last state for " + light.name)
+            payload = {"state": "ON" if light.state["on"] else "OFF"}
+            client.publish(light.protocol_cfg['command_topic'], json.dumps(payload))
+    elif data["type"] == "zigbee_publish_error":
+        logging.info(light.name + " is unreachable")
+        light.state["reachable"] = False
+
+
+def _lightLevel(data, lightSensor):
+    if "illuminance_lux" in data:
+        lux = data["illuminance_lux"]
+        hue_lightlevel = int(10000 * math.log10(lux)) if lux != 0 else 0
+        return {"dark": hue_lightlevel <= lightSensor.config["tholddark"], "lightlevel": hue_lightlevel}
+    if lightSensor.protocol_cfg["lightSensor"] == "on":
+        dark = not bridgeConfig["sensors"]["1"].state["daylight"]
+        return {"dark": dark, "lightlevel": 6000 if dark else 25000}
+    # No light sensor: always dark.
+    return {"dark": True, "lightlevel": 6000}
+
+
+def _updateMotionCompanions(device, data, current_time):
+    """Update the light level and temperature sensors of a motion sensor."""
+    lightPayload = {"lastupdated": _utcStamp()}
+    lightSensor = findLightSensor(device)
+    if "temperature" in data:
+        tempSensor = findTempSensor(device)
+        tempSensor.state = {"temperature": int(data["temperature"] * 100), "lastupdated": _utcStamp()}
+    lightPayload.update(_lightLevel(data, lightSensor))
+    lightPayload["daylight"] = not lightPayload["dark"]
+    if lightPayload["dark"] != lightSensor.state["dark"]:
+        lightSensor.dxState["dark"] = current_time
+    lightSensor.state.update(lightPayload)
+
+
+def _checkAlarm(device, data, current_time):
+    """Send an email when motion is detected, the alarm is enabled and the last email is older than 300 s."""
+    alarm = bridgeConfig["config"]["alarm"]
+    if data["occupancy"] and alarm["enabled"] and alarm["lasttriggered"] + 300 < current_time.timestamp():
+        logging.info("Alarm triggered, sending email...")
+        requests.post("https://diyhue.org/cdn/mailNotify.php", json={"to": alarm["email"], "sensor": device.name}, timeout=10)
+        alarm["lasttriggered"] = int(current_time.timestamp())
+
+
+def _standardConversion(modelid, data):
+    conv = standardSensors[modelid]["dataConversion"]
+    action = data.get(conv["rootKey"])
+    return conv[action] if action in conv else {}
+
+
+def _rotaryDetails(data, action):
+    # Rotary dial: carry the real direction + magnitude from
+    # the Hue 0xFC00 frame (Z2M action_direction/action_time)
+    # instead of dropping them, so dimming can be proportional.
+    details = {
+        "direction": "counter_clock_wise" if "down" in action else "clock_wise",
+        "rotary_step_size": data.get("action_step_size", 8),
+    }
+    # honour the device's own ramp time (seconds -> centiseconds)
+    if data.get("action_transition_time") is not None:
+        details["rotary_transition"] = max(1, int(round(data["action_transition_time"] * 100)))
+    return details
+
+
+def _rotarySibling(device, friendly_name):
+    """The dial is a ZLLRelativeRotary sub-sensor that shares the friendly_name of the switch.
+    Its state holds the rotary keys. Return it, or device when there is no such sensor."""
+    if device.type == "ZLLRelativeRotary":
+        return device
+    for sensor in bridgeConfig["sensors"].values():
+        if sensor.protocol == "mqtt" and sensor.protocol_cfg.get("friendly_name") == friendly_name and sensor.type == "ZLLRelativeRotary":
+            return sensor
+    return device
+
+
+def _z2mSendsHold(device):
+    # Z2M already emits discrete *_hold repeats for these devices,
+    # so don't also start our own long-press repeat thread.
+    if device.modelid not in standardSensors:
+        return False
+    return any(k.endswith("_hold") for k in standardSensors[device.modelid]["dataConversion"])
+
+
+def _applySensorPayload(device, convertedPayload, current_time):
+    for key in convertedPayload.keys():
+        if device.state.get(key) != convertedPayload[key]:
+            device.dxState[key] = current_time
+    device.state.update(convertedPayload)
+    logging.debug(convertedPayload)
+    buttonevent = convertedPayload.get("buttonevent")
+    if buttonevent in LONG_PRESS_EVENTS and not _z2mSendsHold(device):
+        Thread(target=longPressButton, args=[device, buttonevent]).start()
+    rulesProcessor(device, current_time)
+    # Only run automations on a real input event, not on battery/
+    # OTA-status messages — otherwise the stale buttonevent still in
+    # state would re-fire the last button's scene on every message.
+    if "buttonevent" in convertedPayload or "rotaryevent" in convertedPayload:
+        checkBehaviorInstances(device)
+
+
+def _onSensorMessage(device, friendly_name, data, current_time):
+    """Return False when the message is dropped. A dropped message does not go to on_state_update."""
+    if "battery" in data and isinstance(data["battery"], int):
+        device.config["battery"] = data["battery"]
+    if device.config["on"] == False:
+        return False
+    if data.get("action") == "" or data.get("click") == "":
+        return False
+    convertedPayload = {"lastupdated": _utcStamp()}
+    if device.modelid in motionSensors:
+        convertedPayload["presence"] = data["occupancy"]
+        _updateMotionCompanions(device, data, current_time)
+        _checkAlarm(device, data, current_time)
+    elif device.modelid in standardSensors:
+        convertedPayload.update(_standardConversion(device.modelid, data))
+        if "rotaryevent" in convertedPayload:
+            action = data.get("action", "")
+            # dial_rotate_* is redundant telemetry for the same
+            # detent; brightness_step_* is the canonical dim event
+            # (it carries the device's exact action_step_size).
+            if action.startswith("dial_rotate_"):
+                return False
+            convertedPayload.update(_rotaryDetails(data, action))
+            device = _rotarySibling(device, friendly_name)
+    _applySensorPayload(device, convertedPayload, current_time)
+    return True
+
+
+def _onLightMessage(device, data):
+    state = {"reachable": True}
+    v2State = {}
+    if "state" in data:
+        state["on"] = data["state"] == "ON"
+        v2State.update({"on": {"on": state["on"]}})
+        device.genStreamEvent(v2State)
+    if "brightness" in data:
+        state["bri"] = data["brightness"]
+        v2State.update({"dimming": {"brightness": round(state["bri"] / 2.54, 2)}})
+        device.genStreamEvent(v2State)
+    device.state.update(state)
+    streamGroupEvent(device, v2State)
+
+
+def _onDeviceMessage(msg, data, current_time):
+    friendly_name = msg.topic[msg.topic.index("/") + 1:]
+    device = getObject(friendly_name)
+    if device != False:
+        resource = device.getObjectPath()["resource"]
+        if resource == "sensors" and not _onSensorMessage(device, friendly_name, data, current_time):
+            return
+        if resource == "lights":
+            _onLightMessage(device, data)
+    on_state_update(msg)
+
+
+def _handleMessage(client, msg):
+    current_time = datetime.now()
+    logging.debug("MQTT: got state message on " + msg.topic)
+    data = json.loads(msg.payload)
+    logging.debug(msg.payload)
+    if msg.topic.startswith(discoveryPrefix + "/light/"):
+        on_autodiscovery_light(msg)
+    elif msg.topic == "zigbee2mqtt/bridge/devices":
+        _onBridgeDevices(data)
+    elif msg.topic == "zigbee2mqtt/bridge/log":
+        _onBridgeLog(client, data)
+    else:
+        _onDeviceMessage(msg, data, current_time)
+
+
+def on_message(client, userdata, msg):
+    if not bridgeConfig["config"]["mqtt"]["enabled"]:
+        return
+    try:
+        _handleMessage(client, msg)
+    except Exception as e:
+        logging.info("MQTT Exception | " + str(e))
 
 def findLightSensor(sensor):
     lightSensorUID = sensor.uniqueid[:-1] + "0"
