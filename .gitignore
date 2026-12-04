@@ -30,3 +30,6 @@ BridgeEmulator/flaskUI/templates/index.html
 
 # Generated compliance scorecard report
 tests/compliance_report.txt
+
+# Serena project data (local only)
+.serena/

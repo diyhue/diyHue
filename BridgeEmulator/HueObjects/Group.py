@@ -149,11 +149,29 @@ class Group():
         v1State = v2StateToV1(state)
         setGroupAction(self, v1State)
         self.genStreamEvent(state)
+        turned_off = state.get("on", {}).get("on") is False
+        dimmed_to_zero = state.get("dimming", {}).get("brightness") == 0
+        if turned_off or dimmed_to_zero:
+            self.deactivateSmartScenes("grouped_light turned off")
 
     def setV1Action(self, state, scene=None):
         setGroupAction(self, state, scene)
         v2State = v1StateToV2(state)
         self.genStreamEvent(v2State)
+        if state.get("on") is False:
+            self.deactivateSmartScenes("grouped_light turned off")
+
+    # Same override rule as the BSB002 firmware script hue-smart-scene/natural_light.js.
+    def deactivateSmartScenes(self, reason):
+        if self.type == "Entertainment":
+            return
+        import configManager
+        group_ids = (self.getV2Room()["id"], self.getV2Zone()["id"])
+        for smart_scene in configManager.bridgeConfig.yaml_config["smart_scene"].values():
+            if smart_scene.state != "active" or not smart_scene.group:
+                continue
+            if smart_scene.group["rid"] in group_ids:
+                smart_scene.markInactive(reason)
 
     def genStreamEvent(self, v2State):
         streamMessage = {"creationtime": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
