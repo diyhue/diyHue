@@ -58,11 +58,22 @@ class SmartScene():
                 return
             if data["recall"]["action"] == "deactivate":
                 from functions.scripts import findGroup
+                self.state = "inactive"
                 group = findGroup(self.group["rid"])
                 group.setV1Action(state={"on": False})
                 logging.debug("deactivate smart_scene: " + self.name)
-                self.state = "inactive"
                 return
+
+    def markInactive(self, reason):
+        self.state = "inactive"
+        logging.info("deactivate smart_scene " + self.name + ": " + reason)
+        streamMessage = {"creationtime": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                         "data": [{"id": self.id_v2, "id_v1": "/smart_scene/" + self.id_v1,
+                                   "type": "smart_scene", "state": "inactive"}],
+                         "id": str(uuid.uuid4()),
+                         "type": "update"
+                         }
+        StreamEvent(streamMessage)
 
 
     def getV2Api(self):

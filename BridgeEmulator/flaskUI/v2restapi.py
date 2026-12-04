@@ -75,6 +75,12 @@ def getObject(element, v2uuid):
     logging.info("element not found!")
     return False
 
+def deactivateSmartScenesOfLight(light):
+    for group in bridgeConfig["groups"].values():
+        group_lights = [member() for member in group.lights]
+        if light in group_lights:
+            group.deactivateSmartScenes("light " + light.name + " turned off")
+
 
 def authorizeV2(headers):
     if "hue-application-key" in headers and headers["hue-application-key"] in bridgeConfig["apiUsers"]:
@@ -644,6 +650,8 @@ class ClipV2ResourceId(Resource):
         object = getObject(resource, resourceid)
         if resource == "light":
             object.setV2State(putDict)
+            if putDict.get("on", {}).get("on") is False:
+                deactivateSmartScenesOfLight(object)
         elif resource == "entertainment_configuration":
             if "action" in putDict:
                 if putDict["action"] == "start":

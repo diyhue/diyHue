@@ -7,13 +7,20 @@ from threading import Thread
 from datetime import datetime, timedelta, time, timezone
 from functions.request import sendRequest
 from functions.daylightSensor import daylightSensor
-from functions.scripts import findGroup, triggerScript
+from functions.scripts import triggerScript
 from services import updateManager
 from flaskUI.v2restapi import getObject
 from copy import deepcopy
 
 bridgeConfig = configManager.bridgeConfig.yaml_config
 logging = logManager.logger.get_logger(__name__)
+
+# The BSB002 firmware recalls the last (night) timeslot scene. It does not turn the group off.
+def recallTimeslotScene(smart_scene):
+    logging.info("execute smart_scene: " + smart_scene.name + " scene: " + str(smart_scene.active_timeslot))
+    target = smart_scene.timeslots[smart_scene.active_timeslot]["target"]
+    putDict = {"recall": {"action": "active", "duration": smart_scene.speed}}
+    getObject(target["rtype"], target["rid"]).activate(putDict)
 
 def runScheduler():
     while True:
@@ -156,15 +163,7 @@ def runScheduler():
                     if obj.active_timeslot != active_timeslot:
                         obj.active_timeslot = active_timeslot
                         if obj.state == "active":
-                            if active_timeslot == len(obj.timeslots)-1:
-                                logging.info("stop smart_scene: " + obj.name)
-                                group = findGroup(obj.group["rid"])
-                                group.setV1Action(state={"on": False})
-                            else:
-                                logging.info("execute smart_scene: " + obj.name + " scene: " + str(obj.active_timeslot))
-                                putDict = {"recall": {"action": "active", "duration": obj.speed}}
-                                target_object = getObject(obj.timeslots[active_timeslot]["target"]["rtype"], obj.timeslots[active_timeslot]["target"]["rid"])
-                                target_object.activate(putDict)
+                            recallTimeslotScene(obj)
 
             except Exception as e:
                 logging.info("Exception while processing the smart_scene " + obj.name + " | " + str(e))
