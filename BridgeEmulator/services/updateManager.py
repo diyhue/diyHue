@@ -1,3 +1,4 @@
+import ipaddress
 import requests
 import subprocess
 from datetime import datetime, timezone
@@ -146,9 +147,17 @@ def githubInstall() -> None:
     """
     Install updates from GitHub if they are ready to be installed.
     """
-    if bridgeConfig["config"]["swupdate2"]["state"] in ["allreadytoinstall", "anyreadytoinstall"]:
-        subprocess.Popen(f"sh githubInstall.sh {bridgeConfig['config']['ipaddress']} {bridgeConfig['config']['swupdate2']['state']}", shell=True, close_fds=True)
-        bridgeConfig["config"]["swupdate2"]["state"] = "installing"
+    update_state = bridgeConfig["config"]["swupdate2"]["state"]
+    if update_state not in ["allreadytoinstall", "anyreadytoinstall"]:
+        return
+    bridge_address = str(bridgeConfig["config"]["ipaddress"])
+    try:
+        ipaddress.ip_address(bridge_address)
+    except ValueError:
+        logging.error("Update not started, the bridge address is not an IP address: " + bridge_address)
+        return
+    subprocess.Popen(["sh", "githubInstall.sh", bridge_address, update_state], close_fds=True)
+    bridgeConfig["config"]["swupdate2"]["state"] = "installing"
 
 def startupCheck() -> None:
     """
