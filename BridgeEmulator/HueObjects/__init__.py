@@ -47,7 +47,7 @@ def v1StateToV2(v1State):
     if "on" in v1State:
         v2State["on"] = {"on": v1State["on"]}
     if "bri" in v1State:
-        v2State["dimming"] = {"brightness": round(v1State["bri"] / 2.54, 2)}
+        v2State["dimming"] = {"brightness": min(round(v1State["bri"] / 2.54, 2), 100.0)}
     if "ct" in v1State:
         v2State["color_temperature"] = {"mirek": v1State["ct"], "color_temperature_delta": {}}
     if "xy" in v1State:

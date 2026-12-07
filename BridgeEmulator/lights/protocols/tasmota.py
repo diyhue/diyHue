@@ -105,7 +105,7 @@ def get_light_state(light):
        #logging.debug('not Color')
         if state['on'] == True:
             state["xy"] = convert_rgb_xy(255,255,255)
-            state["bri"] = int(255)
+            state["bri"] = 254
             state["colormode"] = "xy"
     else:
         #logging.debug('Color')
