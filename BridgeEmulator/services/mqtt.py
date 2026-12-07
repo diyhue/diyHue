@@ -523,7 +523,7 @@ def on_message(client, userdata, msg):
                             device.genStreamEvent(v2State)
                         if "brightness" in data:
                             state["bri"] = data["brightness"]
-                            v2State.update({"dimming": {"brightness": round(state["bri"] / 2.54, 2)}})
+                            v2State.update({"dimming": {"brightness": min(round(state["bri"] / 2.54, 2), 100.0)}})
                             device.genStreamEvent(v2State)
                         # Smart plugs report their measurements; keep them in the
                         # light state so the WebUI can show them.
