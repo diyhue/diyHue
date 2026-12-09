@@ -207,7 +207,7 @@ class Scene():
                 if light():
                     lights.append(light)
         else:
-            for light in self.lightstates.keys():
+            for light in self.lights:
                 if light():
                     lights.append(light)
         for light in lights:
