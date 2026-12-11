@@ -43,23 +43,29 @@ class Switch(Resource):
                     if args["devicetype"] in ["ZLLSwitch", "ZGPSwitch"]:
                         sensor = addHueSwitch("", args["devicetype"])
                         sensor.protocol_cfg["mac"] = mac
+                        logging.info("%s device registered", args["devicetype"])
                         return {"success": "device registered"}
-                    elif args["devicetype"] == "ZLLPresence":
+                    elif args["devicetype"] in ["ZLLTemperature", "ZLLPresence", "ZLLLightLevel"]:
                         sensor = addHueMotionSensor("Hue Motion Sensor", "native", {
                                                     "mac": mac, "threaded": False})
+                        logging.info("%s device registered", args["devicetype"])
                         return {"success": "device registered"}
                     elif args["devicetype"] == "ZLLRelativeRotary":
                         sensor = addHueRotarySwitch({"mac": mac})
+                        logging.info("%s device registered", args["devicetype"])
                         return {"success": "device registered"}
                     else:
+                        logging.info("%s unknown device", args["devicetype"])
                         return {"fail": "unknown device"}
                 else:
+                    logging.info("%s device already registerd", args["devicetype"])
                     return {"fail": "device already registerd"}
             else:
                 result = {""}
                 for device, obj in bridgeConfig["sensors"].items():
                     if "mac" in obj.protocol_cfg:
                         if obj.protocol_cfg["mac"] == mac:
+                            result = {"success": "command applied"}
                             if obj.type == "ZLLLightLevel":
                                 if "lightlevel" in args:
                                     obj.state["lightlevel"] = int(args["lightlevel"])
@@ -88,6 +94,8 @@ class Switch(Resource):
                                 if "temperature" in args:
                                     obj.state["temperature"] = int(args["temperature"])
                                     obj.dxState["temperature"] = current_time
+                                else:
+                                    result = {"fail": "device ZLLTemperature unknown argument"}
                             elif obj.type in ["ZLLSwitch", "ZGPSwitch"]:
                                 if "button" in args:
                                     obj.update_attr({"state":{"buttonevent":int(args["button"])}})
@@ -111,13 +119,13 @@ class Switch(Resource):
                                 "%Y-%m-%dT%H:%M:%S.000Z")
                             rulesProcessor(obj, current_time)
                             checkBehaviorInstances(obj)
-                            result = {"success": "command applied"}
                         else:
                             if result == {""} or result == {"fail": "no mac in list"}:
                                 result = {"fail": "device not found"}
                     else:
                         if result == {""}:
                             result = {"fail": "no mac in list"}
+                    logging.info("%s device", args)
                 return result
         else:
             return {"fail": "missing mac address"}
