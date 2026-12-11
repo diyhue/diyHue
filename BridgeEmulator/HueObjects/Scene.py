@@ -77,6 +77,9 @@ class Scene():
         # fall back to "active" when the key is absent.
         self.status = data["recall"]["action"] if "recall" in data else "active"
         for light, state in self.lightstates.items():
+            # Use a copy: what is changed for this recall (transition time,
+            # brightness limits of the light) must not be stored in the scene.
+            state = state.copy()
             logging.debug(state)
             light.state.update(state)
             light.updateLightState(state)
