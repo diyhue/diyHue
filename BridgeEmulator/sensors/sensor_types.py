@@ -87,9 +87,32 @@ sensorTypes["SML003"] = {
     }
 }
 
+# OSRAM/LEDVANCE Smart+ Motion Sensor (product code AC01353010G).
+# Zigbee2MQTT reports it as "Motion Sensor-A" and exposes occupancy,
+# temperature and battery. It is emulated like a Hue motion sensor with the
+# same three sub-sensors, so the app shows one motion device instead of three
+# loose sensors.
+sensorTypes["Motion Sensor-A"] = {
+    "ZLLTemperature": {
+        "state": {"temperature": 2100, "lastupdated": "none"},
+        "config": {"on": True, "battery": 100, "reachable": True, "alert": "none", "ledindication": False, "usertest": False, "pending": []},
+        "static": {"swupdate": {"state": "noupdates", "lastinstall": "2021-03-16T21:16:40Z"}, "manufacturername": "OSRAM", "productname": "Smart+ Motion Sensor", "swversion": "", "capabilities": {"certified": False, "primary": False}}
+    },
+    "ZLLPresence": {
+        "state": {"lastupdated": "none", "presence": None},
+        "config": {"on": True, "battery": 100, "reachable": True, "alert": "none", "ledindication": False, "usertest": False, "sensitivity": 2, "sensitivitymax": 2, "pending": []},
+        "static": {"swupdate": {"state": "noupdates", "lastinstall": "2021-03-16T21:16:40Z"}, "manufacturername": "OSRAM", "productname": "Smart+ Motion Sensor", "swversion": "", "capabilities": {"certified": False, "primary": True}}
+    },
+    "ZLLLightLevel": {
+        "state": {"dark": True, "daylight": False, "lightlevel": 6000, "lastupdated": "none"},
+        "config": {"on": True, "battery": 100, "reachable": True, "alert": "none", "tholddark": 9346, "tholdoffset": 7000, "ledindication": False, "usertest": False, "pending": []},
+        "static": {"swupdate": {"state": "noupdates", "lastinstall": "2021-03-16T21:16:40Z"}, "manufacturername": "OSRAM", "productname": "Smart+ Motion Sensor", "swversion": "", "capabilities": {"certified": False, "primary": False}}
+    }
+}
+
 # Motion sensor revisions that share the same behaviour (presence, ambient
 # light and temperature) and therefore the same handling in the bridge.
-MOTION_SENSOR_MODELS = ("SML001", "SML002", "SML003")
+MOTION_SENSOR_MODELS = ("SML001", "SML002", "SML003", "Motion Sensor-A")
 
 # Hue Secure contact sensor (Zigbee model 9290035639). Zigbee2MQTT reports the
 # state as `contact`, where true means the magnet is in place (door/window
