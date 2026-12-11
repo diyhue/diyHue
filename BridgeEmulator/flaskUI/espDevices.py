@@ -80,6 +80,8 @@ class Switch(Resource):
                                     if obj.state["daylight"] != daylight:
                                         obj.dxState["daylight"] = current_time
                                         obj.state["daylight"] = daylight
+                                if (not("lightlevel" in args) and not("dark" in args) and not("daylight" in args)):
+                                    result = {"fail": "device ZLLLightLevel unknown argument"}
                             elif obj.type == "ZLLPresence":
                                 if "battery" in args:
                                     obj.config["battery"] = int(args["battery"])
@@ -90,6 +92,8 @@ class Switch(Resource):
                                         obj.dxState["presence"] = current_time
                                         if obj.protocol_cfg["threaded"] == False:
                                             Thread(target=noMotion, args=[device]).start()
+                                if (not("battery" in args) and not("presence" in args)):
+                                    result = {"fail": "device ZLLPresence unknown argument"}
                             elif obj.type == "ZLLTemperature":
                                 if "temperature" in args:
                                     obj.state["temperature"] = int(args["temperature"])
@@ -104,6 +108,8 @@ class Switch(Resource):
                                 if "battery" in args:
                                     obj.update_attr({"config":{"battery":int(args["battery"])}})
                                     #obj.config["battery"] = int(args["battery"])
+                                if (not("button" in args) and not("battery" in args)):
+                                    result = {"fail": "device ZLLSwitch or ZGPSwitch unknown argument"}
                             elif obj.type == "ZLLRelativeRotary":
                                 if "rotary" in args:
                                     obj.state["rotaryevent"] = int(args["rotary"])
@@ -112,6 +118,8 @@ class Switch(Resource):
                                     obj.dxState["rotaryevent"] = current_time
                                 if "battery" in args:
                                     obj.config["battery"] = int(args["battery"])
+                                if (not("rotary" in args) and not("battery" in args)):
+                                    result = {"fail": "device ZLLRelativeRotary unknown argument"}
                             else:
                                 result = {"fail": "unknown device"}
                             obj.dxState["lastupdated"] = current_time
