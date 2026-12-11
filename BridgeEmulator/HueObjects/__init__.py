@@ -47,7 +47,7 @@ def v1StateToV2(v1State):
     if "on" in v1State:
         v2State["on"] = {"on": v1State["on"]}
     if "bri" in v1State:
-        v2State["dimming"] = {"brightness": round(v1State["bri"] / 2.54, 2)}
+        v2State["dimming"] = {"brightness": min(round(v1State["bri"] / 2.54, 2), 100.0)}
     if "ct" in v1State:
         v2State["color_temperature"] = {"mirek": v1State["ct"], "color_temperature_delta": {}}
     if "xy" in v1State:
@@ -161,7 +161,9 @@ def setGroupAction(group, state, scene=None):
 
 
 def incProcess(state, data):
-    if "bri_inc" in data:
+    # Each *_inc is independent: a request may carry several of them. Skip an
+    # increment the state has no value for (e.g. ct_inc on a dimmable light).
+    if "bri_inc" in data and "bri" in state:
         state["bri"] += data["bri_inc"]
         if state["bri"] > 254:
             state["bri"] = 254
@@ -169,7 +171,7 @@ def incProcess(state, data):
             state["bri"] = 1
         del data["bri_inc"]
         data["bri"] = state["bri"]
-    elif "ct_inc" in data:
+    if "ct_inc" in data and "ct" in state:
         state["ct"] += data["ct_inc"]
         if state["ct"] > 500:
             state["ct"] = 500
@@ -177,7 +179,7 @@ def incProcess(state, data):
             state["ct"] = 153
         del data["ct_inc"]
         data["ct"] = state["ct"]
-    elif "hue_inc" in data:
+    if "hue_inc" in data and "hue" in state:
         state["hue"] += data["hue_inc"]
         if state["hue"] > 65535:
             state["hue"] -= 65535
@@ -185,7 +187,7 @@ def incProcess(state, data):
             state["hue"] += 65535
         del data["hue_inc"]
         data["hue"] = state["hue"]
-    elif "sat_inc" in data:
+    if "sat_inc" in data and "sat" in state:
         state["sat"] += data["sat_inc"]
         if state["sat"] > 254:
             state["sat"] = 254

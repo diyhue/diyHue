@@ -133,7 +133,7 @@ class Switch(Resource):
                     else:
                         if result == {""}:
                             result = {"fail": "no mac in list"}
-                logging.info("%s device", args)
+                    logging.info("%s device", args)
                 return result
         else:
             return {"fail": "missing mac address"}

@@ -158,7 +158,7 @@ class Scene():
                 if bri_value is None or bri_value == "null":
                     bri_value = 1
                 v2State["dimming"] = {
-                    "brightness": round(float(bri_value) / 2.54, 2)
+                    "brightness": min(round(float(bri_value) / 2.54, 2), 100.0)
                 }
                 #v2State["dimming_delta"] = {}
 
@@ -207,7 +207,7 @@ class Scene():
                 if light():
                     lights.append(light)
         else:
-            for light in self.lightstates.keys():
+            for light in self.lights:
                 if light():
                     lights.append(light)
         for light in lights:

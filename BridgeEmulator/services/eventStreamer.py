@@ -13,7 +13,7 @@ stream = Blueprint('stream', __name__)
 # client be noticed (the write fails and the generator is closed).
 KEEPALIVE_INTERVAL = 15
 
-@stream.route('/eventstream/clip/v2')
+@stream.route('/eventstream/clip/v2', strict_slashes=False)
 def streamV2Events():
     # Like a real bridge: only with a valid application key.
     if "user" not in v2restapi.authorizeV2(request.headers):
