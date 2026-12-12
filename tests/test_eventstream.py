@@ -86,6 +86,23 @@ class EventStreamTests(unittest.TestCase):
         b.close()
         self.assertEqual(HueObjects._subscribers, ())
 
+    def test_keepalive_interval_comes_from_the_config(self):
+        self.assertEqual(eventStreamer.keepaliveInterval(), 15)        # no config block at all
+        self.config["config"] = {}
+        self.assertEqual(eventStreamer.keepaliveInterval(), 15)
+        for stored, seconds in ((4, 4), ("4", 4), (2.5, 2.5), (0, 1), (-3, 1), (600, 60),
+                                ("soon", 15), (None, 15), ([4], 15)):
+            with self.subTest(stored=stored):
+                self.config["config"]["eventstream_keepalive"] = stored
+                self.assertEqual(eventStreamer.keepaliveInterval(), seconds)
+
+    def test_configured_keepalive_is_used_by_an_open_stream(self):
+        self.config["config"] = {"eventstream_keepalive": 1}
+        response, chunks = self.open_stream()
+        self.assertEqual(parse(next(chunks)), ": hi\n\n")
+        with patch.object(eventStreamer, "KEEPALIVE_INTERVAL", 3600):   # the default would never fire here
+            self.assertEqual(parse(next(chunks)), ": keepalive\n\n")
+
     def test_keepalive_without_events_and_no_end(self):
         response, chunks = self.open_stream()
         next(chunks)

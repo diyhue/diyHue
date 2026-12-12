@@ -13,6 +13,18 @@ stream = Blueprint('stream', __name__)
 # client be noticed (the write fails and the generator is closed).
 KEEPALIVE_INTERVAL = 15
 
+def keepaliveInterval():
+    """Seconds without an event before a keepalive comment is sent.
+
+    config.eventstream_keepalive (1 to 60 seconds) replaces the default for
+    clients that give up on a stream that stays quiet for that long.
+    """
+    try:
+        seconds = float(v2restapi.bridgeConfig["config"]["eventstream_keepalive"])
+    except (KeyError, TypeError, ValueError):
+        return KEEPALIVE_INTERVAL
+    return min(60.0, max(1.0, seconds))
+
 @stream.route('/eventstream/clip/v2', strict_slashes=False)
 def streamV2Events():
     # Like a real bridge: only with a valid application key.
@@ -28,7 +40,7 @@ def streamV2Events():
             second, index = 0, 0
             while True:
                 try:
-                    message = events.get(timeout=KEEPALIVE_INTERVAL)
+                    message = events.get(timeout=keepaliveInterval())
                 except queue.Empty:
                     yield ": keepalive\n\n"
                     continue
