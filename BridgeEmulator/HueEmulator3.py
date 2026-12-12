@@ -6,7 +6,6 @@ from threading import Thread
 import signal
 import sys
 import os
-import ssl
 import secrets
 import configManager
 import logManager
@@ -19,6 +18,7 @@ from flaskUI.espDevices import Switch
 from flaskUI.Credits import Credits
 from werkzeug.serving import WSGIRequestHandler
 from functions.daylightSensor import daylightSensor
+from functions.tls import httpsContext
 
 bridgeConfig = configManager.bridgeConfig.yaml_config
 logging = logManager.logger.get_logger(__name__)
@@ -117,11 +117,7 @@ app.register_blueprint(error_pages)
 app.register_blueprint(stream)
 
 def runHttps(BIND_IP, HOST_HTTPS_PORT, CONFIG_PATH):
-    ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-    ctx.load_cert_chain(certfile=CONFIG_PATH + "/cert.pem")
-    ctx.options |= ssl.OP_CIPHER_SERVER_PREFERENCE
-    ctx.set_ciphers('ECDHE-ECDSA-AES128-GCM-SHA256')
-    ctx.set_ecdh_curve('prime256v1')
+    ctx = httpsContext(CONFIG_PATH + "/cert.pem")
     app.run(host=BIND_IP, port=HOST_HTTPS_PORT, ssl_context=ctx)
 
 def runHttp(BIND_IP, HOST_HTTP_PORT):
