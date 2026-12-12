@@ -288,6 +288,25 @@ class Light():
             "rtype": "light"
         }
 
+    def pointsCapable(self):
+        # Only some protocols store it with the light; the others get the
+        # five points the web interface sets for a gradient model.
+        return self.protocol_cfg.get("points_capable", 5)
+
+    def gradientPoints(self):
+        """The gradient of the light state as v2 points.
+
+        The state normally holds {"points": [...]}. A missing gradient gives
+        no points, a plain list of xy pairs is converted.
+        """
+        gradient = self.state.get("gradient")
+        if isinstance(gradient, dict):
+            return gradient.get("points", [])
+        if isinstance(gradient, list):
+            return [{"color": {"xy": {"x": point[0], "y": point[1]}}}
+                    for point in gradient if isinstance(point, (list, tuple)) and len(point) >= 2]
+        return []
+
     def getV2Api(self):
         result = {}
         result["alert"] = {"action_values": ["breathe"]}
@@ -306,8 +325,8 @@ class Light():
                     "fire"
                 ]
             }
-            result["gradient"] = {"points": self.state["gradient"]["points"],
-                                  "points_capable": self.protocol_cfg["points_capable"]}
+            result["gradient"] = {"points": self.gradientPoints(),
+                                  "points_capable": self.pointsCapable()}
 
         # color lights only
         if self.modelid in ["LST002", "LCT001", "LCT015", "LCX002", "915005987201", "LCX004", "LCX006", "LCA005", "LLC010", "LCG001"]:
@@ -501,7 +520,7 @@ class Light():
                 if self.modelid in ["LCX002", "915005987201", "LCX004", "LCX006"]:
                     # for gradient lights
                     gradientIndex = index
-                    for x in range(self.protocol_cfg["points_capable"]):
+                    for x in range(self.pointsCapable()):
                         points.append(palette["color"][gradientIndex])
                         gradientIndex += 1
                         if gradientIndex == len(palette["color"]):
