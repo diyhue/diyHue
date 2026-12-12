@@ -10,6 +10,7 @@ import configManager
 from HueObjects import ApiUser
 from flaskUI.core import User, isLocalRequest
 from lights.light_types import lightTypes
+from sensors.sensor_types import sensorTypes
 from subprocess import check_output
 from pprint import pprint
 import os
@@ -83,6 +84,14 @@ def get_light_types():
         if modelId in ["LCX002", "915005987201", "LCX004", "LCX006"]:
             bridgeConfig["lights"][lightId].protocol_cfg["points_capable"] = 5
         return "success"
+
+@core.route('/sensor-types')
+@login_or_local
+def get_sensor_types():
+    result = []
+    for modelid in sensorTypes.keys():
+        result.append(modelid)
+    return result
 
 @core.route('/tradfri', methods=['POST'])
 @login_or_local
