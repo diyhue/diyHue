@@ -120,6 +120,7 @@ def reset_config():
 def remove_cert():
     configManager.bridgeConfig.remove_cert()
     logging.info("restart " + str(sys.executable) + " with args : " + str(sys.argv))
+    os.closerange(3, os.sysconf("SC_OPEN_MAX"))
     os.execl(sys.executable, sys.executable, *sys.argv)
     return "Certificate removed, restart python with args"
 
@@ -151,6 +152,7 @@ def download_debug():
 @login_or_local
 def restart():
     logging.info("restart " + str(sys.executable) + " with args : " + str(sys.argv))
+    os.closerange(3, os.sysconf("SC_OPEN_MAX"))
     os.execl(sys.executable, sys.executable, *sys.argv)
     return "restart python with args"
 
