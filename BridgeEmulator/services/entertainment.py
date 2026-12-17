@@ -497,13 +497,30 @@ def _entertainmentService(group, user, session):
                     elif proto == "mqtt":
                         now_mqtt = time.monotonic()
                         if now_mqtt - mqtt_updated_at.get(light.id_v1, 0.0) >= mqttMinInterval:
-                            operation = skipSimilarFrames(light.id_v1, light.state["xy"], light.state["bri"])
-                            if operation == 1:
+                            last = lastAppliedFrame.setdefault(light.id_v1, {"xy": [0, 0], "bri": 0})
+                            if not light.state["on"]:
+                                # A black frame means "off". _update_light_state() only
+                                # clears the on state and leaves xy/bri untouched, so
+                                # without an explicit off command the lamp would keep
+                                # its last colour until the next colour command.
+                                if last.get("on", True):
+                                    mqtt_updated_at[light.id_v1] = now_mqtt
+                                    mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"state": "OFF"})})
+                                    last["on"] = False
+                            elif last.get("on") is False:
+                                # The lamp was switched off by a black frame and is on
+                                # again: resend the state, it would stay dark otherwise.
                                 mqtt_updated_at[light.id_v1] = now_mqtt
-                                mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"brightness": light.state["bri"], "transition": 0.2})})
-                            elif operation == 2:
-                                mqtt_updated_at[light.id_v1] = now_mqtt
-                                mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"color": {"x": light.state["xy"][0], "y": light.state["xy"][1]}, "transition": 0.15})})
+                                mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"state": "ON", "brightness": light.state["bri"], "color": {"x": light.state["xy"][0], "y": light.state["xy"][1]}, "transition": 0.15})})
+                                last.update({"on": True, "xy": light.state["xy"], "bri": light.state["bri"]})
+                            else:
+                                operation = skipSimilarFrames(light.id_v1, light.state["xy"], light.state["bri"])
+                                if operation == 1:
+                                    mqtt_updated_at[light.id_v1] = now_mqtt
+                                    mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"brightness": light.state["bri"], "transition": 0.2})})
+                                elif operation == 2:
+                                    mqtt_updated_at[light.id_v1] = now_mqtt
+                                    mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"color": {"x": light.state["xy"][0], "y": light.state["xy"][1]}, "transition": 0.15})})
                     elif proto == "yeelight":
                         enableMusic(light.protocol_cfg["ip"], host_ip)
                         c = YeelightConnections[light.protocol_cfg["ip"]]
