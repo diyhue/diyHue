@@ -56,7 +56,7 @@ def entertainment_ciphers(config=None):
 
 cieTolerance = 0.03 # new frames will be ignored if the color  change is smaller than this values
 briTolerange = 16 # new frames will be ignored if the brightness change is smaller than this values
-mqttMinInterval = 0.125 # min. seconds between two MQTT commands per light (prevents flooding Zigbee)
+mqttMinInterval = 0.125 # default min. seconds between two MQTT commands per light (8/s); override via config.entertainment.mqttMinInterval
 lastAppliedFrame = {}
 YeelightConnections = {}
 NO_DATA_TIMEOUT = 10.0     # s without a frame once streaming started: end the stream (like a real bridge)
@@ -387,6 +387,8 @@ def _entertainmentService(group, user, session):
     last_frame_at = time.monotonic()
     state_updated_at = {}
     mqtt_updated_at = {}
+    _ent_cfg = bridgeConfig["config"].get("entertainment") or {}
+    mqtt_min_interval = _ent_cfg.get("mqttMinInterval", mqttMinInterval)
     non_UDP_update_counter = 0
     try:
         while bridgeConfig["groups"][group.id_v1].stream["active"]:
@@ -496,7 +498,7 @@ def _entertainmentService(group, user, session):
                         esphomeLights[light.protocol_cfg["ip"]]["color"] = [r, g, b, int(max(r, g, b))]
                     elif proto == "mqtt":
                         now_mqtt = time.monotonic()
-                        if now_mqtt - mqtt_updated_at.get(light.id_v1, 0.0) >= mqttMinInterval:
+                        if now_mqtt - mqtt_updated_at.get(light.id_v1, 0.0) >= mqtt_min_interval:
                             last = lastAppliedFrame.setdefault(light.id_v1, {"xy": [0, 0], "bri": 0})
                             if not light.state["on"]:
                                 # A black frame means "off". _update_light_state() only
