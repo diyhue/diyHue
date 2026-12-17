@@ -56,7 +56,7 @@ def entertainment_ciphers(config=None):
 
 cieTolerance = 0.03 # new frames will be ignored if the color  change is smaller than this values
 briTolerange = 16 # new frames will be ignored if the brightness change is smaller than this values
-mqttMinInterval = 0.25 # min. seconds between two MQTT commands per light (prevents flooding Zigbee)
+mqttMinInterval = 0.125 # min. seconds between two MQTT commands per light (prevents flooding Zigbee)
 lastAppliedFrame = {}
 YeelightConnections = {}
 NO_DATA_TIMEOUT = 10.0     # s without a frame once streaming started: end the stream (like a real bridge)
