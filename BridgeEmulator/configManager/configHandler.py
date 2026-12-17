@@ -281,7 +281,8 @@ class Config:
                 "hue": {},
                 # Entertainment settings. The cipher list of the DTLS
                 # entertainment server lives here under "ciphers"; without it
-                # the built-in default is used.
+                # the built-in default is used. "mqttMinInterval" (seconds,
+                # default 0.125) throttles MQTT light commands per light.
                 "entertainment": {},
                 "hue_bl": {"enabled": False},
                 "tradfri": {},
