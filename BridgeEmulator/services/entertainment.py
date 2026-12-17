@@ -56,6 +56,7 @@ def entertainment_ciphers(config=None):
 
 cieTolerance = 0.03 # new frames will be ignored if the color  change is smaller than this values
 briTolerange = 16 # new frames will be ignored if the brightness change is smaller than this values
+mqttMinInterval = 0.25 # min. seconds between two MQTT commands per light (prevents flooding Zigbee)
 lastAppliedFrame = {}
 YeelightConnections = {}
 NO_DATA_TIMEOUT = 10.0     # s without a frame once streaming started: end the stream (like a real bridge)
@@ -385,6 +386,7 @@ def _entertainmentService(group, user, session):
     first_frame = False
     last_frame_at = time.monotonic()
     state_updated_at = {}
+    mqtt_updated_at = {}
     non_UDP_update_counter = 0
     try:
         while bridgeConfig["groups"][group.id_v1].stream["active"]:
@@ -493,11 +495,15 @@ def _entertainmentService(group, user, session):
                             esphomeLights[light.protocol_cfg["ip"]] = {}
                         esphomeLights[light.protocol_cfg["ip"]]["color"] = [r, g, b, int(max(r, g, b))]
                     elif proto == "mqtt":
-                        operation = skipSimilarFrames(light.id_v1, light.state["xy"], light.state["bri"])
-                        if operation == 1:
-                            mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"brightness": light.state["bri"], "transition": 0.2})})
-                        elif operation == 2:
-                            mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"color": {"x": light.state["xy"][0], "y": light.state["xy"][1]}, "transition": 0.15})})
+                        now_mqtt = time.monotonic()
+                        if now_mqtt - mqtt_updated_at.get(light.id_v1, 0.0) >= mqttMinInterval:
+                            operation = skipSimilarFrames(light.id_v1, light.state["xy"], light.state["bri"])
+                            if operation == 1:
+                                mqtt_updated_at[light.id_v1] = now_mqtt
+                                mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"brightness": light.state["bri"], "transition": 0.2})})
+                            elif operation == 2:
+                                mqtt_updated_at[light.id_v1] = now_mqtt
+                                mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"color": {"x": light.state["xy"][0], "y": light.state["xy"][1]}, "transition": 0.15})})
                     elif proto == "yeelight":
                         enableMusic(light.protocol_cfg["ip"], host_ip)
                         c = YeelightConnections[light.protocol_cfg["ip"]]
