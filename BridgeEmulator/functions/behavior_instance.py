@@ -56,7 +56,7 @@ def findGroup(rid, rtype):
             return obj
     logging.info("Group not found!!!!")
 
-def threadNoMotion(actionsToExecute, device, group):
+def threadNoMotion(actionsToExecute, device, groups):
     secondsCounter = 0
     if "after" in actionsToExecute:
         if "minutes" in actionsToExecute["after"]:
@@ -68,7 +68,8 @@ def threadNoMotion(actionsToExecute, device, group):
             if "recall_single" in actionsToExecute:
                 for action in actionsToExecute["recall_single"]:
                     if action["action"] == "all_off":
-                        group.setV1Action({"on": False, "transistiontime": 100})
+                        for group in groups:
+                            group.setV1Action({"on": False, "transitiontime": 100})
                         logging.info("No motion, turning lights off" )
                         return       
         secondsCounter -= 1
@@ -273,13 +274,10 @@ def checkBehaviorInstances(device):
             #            print("Light ko")
             #            return
             motion = device.state["presence"]
-            any_on = False
-            for resource in instance.configuration["where"]:
-                if "group" in resource:
-                    group = findGroup(resource["group"]["rid"], resource["group"]["rtype"])
-                    if group.update_state()["any_on"] == True:
-                        any_on = True
-            
+            groups = [findGroup(r["group"]["rid"], r["group"]["rtype"]) for r in instance.configuration["where"] if "group" in r]
+            groups = [group for group in groups if group is not None]
+            any_on = any(group.update_state()["any_on"] for group in groups)
+
             if "timeslots" in instance.configuration["when"]:
                 allSlots = []
                 for slot in instance.configuration["when"]["timeslots"]:
@@ -295,4 +293,4 @@ def checkBehaviorInstances(device):
                 else:
                     logging.info("no motion")
                     if any_on:
-                        Thread(target=threadNoMotion, args=[actions["on_no_motion"], device, group]).start()
+                        Thread(target=threadNoMotion, args=[actions["on_no_motion"], device, groups]).start()
