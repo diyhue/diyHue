@@ -416,12 +416,26 @@ def restart():
     os.execl(sys.executable, sys.executable, *sys.argv)
     return "restart python with args"
 
+def _hardware_model():
+    """Device model from SMBIOS, e.g. ``HPE ProLiant MicroServer Gen10 Plus``."""
+    parts = []
+    for name in ("sys_vendor", "product_name"):
+        try:
+            with open("/sys/class/dmi/id/" + name) as fh:
+                value = fh.read().strip()
+            if value and value not in parts:
+                parts.append(value)
+        except OSError:
+            pass
+    return " ".join(parts)
+
 @core.route('/info')
 @login_or_local
 def info():
     response = {}
     response["sysname"] = os.uname().sysname
     response["machine"] = os.uname().machine
+    response["hardware"] = _hardware_model() or "unknown"
     response["os_version"] = os.uname().version
     response["os_release"] = os.uname().release
     response["diyhue"] = subprocess.run("stat -c %y HueEmulator3.py", shell=True, capture_output=True, text=True).stdout.replace("\n", "")
