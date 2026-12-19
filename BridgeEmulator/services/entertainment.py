@@ -7,6 +7,8 @@ import os
 import io
 import base64
 import binascii
+import ssl
+import urllib.request
 from subprocess import Popen, PIPE, run as _run_process
 from datetime import datetime, timezone
 from functions.colors import convert_rgb_xy, convert_xy
@@ -134,6 +136,38 @@ def _entertainment_credentials(config, user):
     psk = _psk_value(ent.get("client_key") or user.client_key or user.username)
     identity = ent.get("identity") or user.username
     return psk, identity
+
+_SYNCBOX_CONFIG = "/opt/hue-emulator/config/huesyncbox.json"
+_syncbox_background = {"checked": 0.0, "enabled": False}
+
+
+def syncbox_background_lighting():
+    """Whether the Sync Box has background lighting on for the current mode.
+
+    A black frame normally switches the lights off. With background lighting
+    enabled the lamps stay on instead. Read from the Sync Box local API and
+    cached briefly (the box accepts only a few connections).
+    """
+    now = time.monotonic()
+    if now - _syncbox_background["checked"] < 2:
+        return _syncbox_background["enabled"]
+    _syncbox_background["checked"] = now
+    try:
+        with open(_SYNCBOX_CONFIG) as fh:
+            box = json.load(fh)
+        req = urllib.request.Request(
+            "https://%s/api/v1/execution" % box["host"],
+            headers={"Authorization": "Bearer " + box["token"]})
+        with urllib.request.urlopen(
+                req, timeout=2, context=ssl._create_unverified_context()) as resp:
+            data = json.loads(resp.read().decode())
+        mode = data.get("mode")
+        block = data.get(mode) if mode in ("video", "game") else data.get("video")
+        _syncbox_background["enabled"] = bool((block or {}).get("backgroundLighting"))
+    except Exception:
+        _syncbox_background["enabled"] = False
+    return _syncbox_background["enabled"]
+
 
 def skipSimilarFrames(light, color, brightness):
     if light not in lastAppliedFrame: # check if light exist in dictionary
@@ -505,7 +539,9 @@ def _entertainmentService(group, user, session):
                                 # clears the on state and leaves xy/bri untouched, so
                                 # without an explicit off command the lamp would keep
                                 # its last colour until the next colour command.
-                                if last.get("on", True):
+                                # With the Sync Box background lighting enabled, the lamp
+                                # keeps its state instead.
+                                if last.get("on", True) and not syncbox_background_lighting():
                                     mqtt_updated_at[light.id_v1] = now_mqtt
                                     mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"state": "OFF"})})
                                     last["on"] = False
