@@ -61,7 +61,7 @@ class Sensor():
             StreamEvent(streamMessage)
 
     def __del__(self):
-        if self.modelid in MOTION_SENSOR_MODELS or self.modelid == "RWL022":
+        if self.modelid in MOTION_SENSOR_MODELS or self.modelid in ["RWL022", "RDM002"]:
             streamMessage = {"creationtime": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                          "data": [{"id": self.getDevice()["id"], "type": "device"}],
                          "id": str(uuid.uuid4()),
@@ -203,17 +203,27 @@ class Sensor():
                     "rtype": "zigbee_connectivity"
                 }]
             result["type"] = "device"
-        elif self.modelid == "RWL022" or self.modelid == "RWL021" or self.modelid == "RWL020":
+        elif self.modelid in ["RWL022", "RWL021", "RWL020", "ZGPSWITCH"]:
             result = {"id": self.id_v2, "id_v1": "/sensors/" + self.id_v1, "type": "device"}
             result["identify"] = {}
-            result["product_data"] = {"model_id": self.modelid,
-                "manufacturer_name": "Signify Netherlands B.V.",
-                "product_name": "Hue dimmer switch",
-                "product_archetype": "unknown_archetype",
-                "certified": True,
-                "software_version": "2.44.0",
-                "hardware_platform_type": "100b-119"
-            }
+            if self.modelid == "ZGPSWITCH":
+                result["product_data"] = {"model_id": self.modelid,
+                    "manufacturer_name": "Signify Netherlands B.V.",
+                    "product_name": "Tap Switch",
+                    "product_archetype": "unknown_archetype",
+                    "certified": True,
+                    "software_version": "2.44.0",
+                    "hardware_platform_type": "100b-119"
+                }
+            else:
+                result["product_data"] = {"model_id": self.modelid,
+                    "manufacturer_name": "Signify Netherlands B.V.",
+                    "product_name": "Hue dimmer switch",
+                    "product_archetype": "unknown_archetype",
+                    "certified": True,
+                    "software_version": "2.44.0",
+                    "hardware_platform_type": "100b-119"
+                }
             result["metadata"] = {
                 "archetype": "unknown_archetype",
                 "name": self.name
@@ -388,7 +398,7 @@ class Sensor():
     def getButtons(self):
         _BUTTONEVENT_TO_EVENT = {0: "initial_press", 1: "repeat", 2: "short_release", 3: "long_release", 10: "long_press"}
         result = []
-        if self.modelid == "RWL022" or self.modelid == "RWL021" or self.modelid == "RWL020" or self.modelid == "RDM002" and self.type != "ZLLRelativeRotary":
+        if self.modelid in ["RWL022", "RWL021", "RWL020", "RDM002", "ZGPSWITCH"] and self.type != "ZLLRelativeRotary":
             buttonevent = self.state.get("buttonevent")
             for button in range(4):
                 button_number = button + 1
