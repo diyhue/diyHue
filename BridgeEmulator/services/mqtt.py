@@ -42,7 +42,7 @@ def getBaseTopic():
     return topic or DEFAULT_Z2M_BASE_TOPIC
 
 
-motionSensors = ["TRADFRI motion sensor", "lumi.sensor_motion.aq2", "lumi.sensor_motion", "lumi.motion.ac02", "SML001", "SML002", "SML003"]
+motionSensors = ["TRADFRI motion sensor", "lumi.sensor_motion.aq2", "lumi.sensor_motion", "lumi.motion.ac02", "SML001", "SML002", "SML003", "Motion Sensor-A"]
 standardSensors = {
     "TRADFRI remote control": {
         "dataConversion": {
