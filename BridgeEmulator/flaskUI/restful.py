@@ -61,6 +61,29 @@ APP_WRITABLE_CONFIG = {"name", "zigbeechannel", "ipaddress", "dhcp", "netmask", 
                        "portalservices", "swupdate2"}
 APP_WRITABLE_SWUPDATE2 = {"checkforupdate", "autoinstall"}
 
+def entertainmentUser(group, fallback):
+    """API user whose credentials the entertainment client knows.
+
+    The HDMI Sync Box and the Hue App pair with their own API user and
+    client key, which is also the DTLS identity/PSK of the stream. The web
+    interface starts the stream with the WebUi user (no client key), so it
+    has to reuse the streaming user of the last session instead.
+    """
+    owner = group.stream.get("owner")
+    if owner in bridgeConfig["apiUsers"]:
+        return bridgeConfig["apiUsers"][owner]
+    def _name(user):
+        return getattr(user, "name", None) or getattr(user, "username", "") or ""
+
+    candidates = [user for user in bridgeConfig["apiUsers"].values()
+                  if user.client_key and _name(user) != "WebUi"]
+    for user in candidates:
+        if "sync" in _name(user).lower():
+            return user
+    if candidates:
+        return candidates[0]
+    return fallback
+
 def fullConfigAccess(username):
     if isLocalRequest():
         return True
@@ -421,14 +444,17 @@ class Element(Resource):
                 bridgeConfig["groups"][resourceid].lights = [] #empty the list
                 for light in putDict["lights"]:
                     bridgeConfig["groups"][resourceid].add_light(bridgeConfig["lights"][light])
-            if "stream" in putDict:
+            if "stream" in putDict and hasattr(bridgeConfig["groups"][resourceid], "stream"):
                 if "active" in putDict["stream"]:
                     if putDict["stream"]["active"]:
                         if not bridgeConfig["groups"][resourceid].stream["active"]:
                             logging.info("start hue entertainment")
-                            bridgeConfig["groups"][resourceid].update_attr({"stream": {"active": True}})
+                            user = entertainmentUser(bridgeConfig["groups"][resourceid],
+                                                     bridgeConfig["apiUsers"][username])
+                            bridgeConfig["groups"][resourceid].update_attr(
+                                {"stream": {"active": True, "owner": user.username}})
                             Thread(target=entertainmentService, args=[
-                                   bridgeConfig["groups"][resourceid], bridgeConfig["apiUsers"][username]]).start()
+                                   bridgeConfig["groups"][resourceid], user]).start()
                     else:
                         logging.info("stop hue entertainent")
                         proc = bridgeConfig["groups"][resourceid].stream.get("_proc")

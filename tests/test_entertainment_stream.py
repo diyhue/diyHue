@@ -11,7 +11,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, mock_open, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "BridgeEmulator"))
 
@@ -47,6 +47,27 @@ def v1_frame(entries, colorspace=0):
         out += bytes([dev_type]) + dev_id.to_bytes(2, "big")
         out += a.to_bytes(2, "big") + b.to_bytes(2, "big") + c.to_bytes(2, "big")
     return bytes(out)
+
+
+class SyncBoxBackgroundTests(unittest.TestCase):
+    def setUp(self):
+        entertainment._syncbox_background.update({"checked": 0.0, "enabled": False})
+        self.addCleanup(lambda: entertainment._syncbox_background.update({"checked": 0.0, "enabled": False}))
+
+    def test_reads_background_lighting_of_the_current_mode(self):
+        body = json.dumps({"mode": "game", "video": {"backgroundLighting": False},
+                           "game": {"backgroundLighting": True}}).encode()
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = body
+        with patch("builtins.open", mock_open(read_data='{"host":"192.0.2.1","token":"abc"}')), \
+                patch.object(entertainment.urllib.request, "urlopen", return_value=response):
+            self.assertTrue(entertainment.syncbox_background_lighting())
+
+    def test_missing_sync_box_config_defaults_to_off(self):
+        with patch("builtins.open", side_effect=FileNotFoundError):
+            self.assertFalse(entertainment.syncbox_background_lighting())
 
 
 class FrameReaderTests(unittest.TestCase):
@@ -298,6 +319,31 @@ class WorkerTests(unittest.TestCase):
         self.run_worker(v2_frame([(0, 65535, 0, 0), (1, 0, 0, 0), (2, 0, 0, 0)]))
         # stop preference "unchanged": the last frame stays in the light state
         self.assertFalse(CONFIG["lights"]["2"].state["on"])
+
+    def mqtt_light_channel(self):
+        CONFIG["config"]["mqtt"] = {"mqttServer": "192.0.2.2", "mqttPort": 1883,
+                                     "mqttUser": "", "mqttPassword": ""}
+        light = self.add_light(
+            "mqtt", {"command_topic": "test/light", "mqtt_server": {
+                "mqttServer": "192.0.2.2", "mqttPort": 1883,
+                "mqttUser": "", "mqttPassword": ""}},
+            model="LCT015")
+        return light, len(self.group.getV2Api()["channels"]) - 1
+
+    def test_black_frame_switches_mqtt_light_off(self):
+        light, channel = self.mqtt_light_channel()
+        with patch.object(entertainment, "syncbox_background_lighting", return_value=False), \
+                patch.object(entertainment.publish, "multiple") as publish:
+            self.run_worker(v2_frame([(channel, 0, 0, 0)]))
+        payloads = [json.loads(call.args[0][0]["payload"]) for call in publish.call_args_list]
+        self.assertIn({"state": "OFF"}, payloads)
+
+    def test_black_frame_keeps_mqtt_light_on_with_background_lighting(self):
+        light, channel = self.mqtt_light_channel()
+        with patch.object(entertainment, "syncbox_background_lighting", return_value=True), \
+                patch.object(entertainment.publish, "multiple") as publish:
+            self.run_worker(v2_frame([(channel, 0, 0, 0)]))
+        publish.assert_not_called()
 
     def test_no_first_frame_ends_the_stream(self):
         with patch.object(entertainment, "HANDSHAKE_TIMEOUT", 0):
