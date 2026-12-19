@@ -206,56 +206,7 @@ lightTypes["LCX006"]["state"] = {"on": False, "bri": 254,"hue": 8417,"sat": 140,
 lightTypes["LCX006"]["config"] = {"archetype": "huelightstrip", "function": "mixed", "direction": "omnidirectional","startup": {"mode": "safety","configured": False}}
 lightTypes["LCX006"]["dynamics"] = {"speed": 0, "speed_valid": False, "status": "none", "status_values": ["none", "dynamic_palette"]}
 
-## Hue Play Lightbars
-lightTypes["LCT024"] = {"v1_static": {"type": "Extended color light", "swversion":"1.104.2","swconfigid":"772B0E5E","productid":"Philips-LCT024-1-A19ECLv5","manufacturername": "Signify Netherlands B.V."}}
-lightTypes["LCT024"]["v1_static"]["swupdate"] = {"state": "noupdates","lastinstall": "2020-12-09T19:13:52"}
-lightTypes["LCT024"]["v1_static"]["capabilities"] = {"certified": True,"control": {"colorgamut": [[0.6915,0.3083],[0.17,0.7],[0.1532,0.0475]],"colorgamuttype": "C","ct": {"max": 500,"min": 153},"maxlumen": 500,"mindimlevel": 1000},"streaming": {"proxy": True,"renderer": True}}
-lightTypes["LCT024"]["device"] = {"certified": True,"manufacturer_name": "Signify Netherlands B.V.","product_archetype": "hue_play","product_name": "Hue play lightbar","software_version": "1.104.2"}
-lightTypes["LCT024"]["state"] = {"on": False, "bri": 200, "hue": 0, "sat": 0, "xy": [0.0, 0.0], "ct": 461, "alert": "none", "mode": "homeautomation", "effect": "none", "colormode": "ct", "reachable": True}
-lightTypes["LCT024"]["config"] = {"archetype": "hueplay", "function": "mixed", "direction": "omnidirectional","startup":{"mode":"safety","configured": True}}
-lightTypes["LCT024"]["dynamics"] = {"speed": 0, "speed_valid": False, "status": "none", "status_values": ["none", "dynamic_palette"]}
-
-lightTypes["PCM002"] = {"v1_static": {"type": "Extended color light", "swversion":"1.104.2","swconfigid":"772B0E5E","productid":"Philips-PCM002-1-A19ECLv5","manufacturername": "Signify Netherlands B.V."}}
-lightTypes["PCM002"]["v1_static"]["swupdate"] = {"state": "noupdates","lastinstall": "2020-12-09T19:13:52"}
-lightTypes["PCM002"]["v1_static"]["capabilities"] = {"certified": True,"control": {"colorgamut": [[0.6915,0.3083],[0.17,0.7],[0.1532,0.0475]],"colorgamuttype": "C","ct": {"max": 500,"min": 153},"maxlumen": 500,"mindimlevel": 1000},"streaming": {"proxy": True,"renderer": True}}
-lightTypes["PCM002"]["device"] = {"certified": True,"manufacturer_name": "Signify Netherlands B.V.","product_archetype": "hue_play","product_name": "Hue play lightbar","software_version": "1.104.2"}
-lightTypes["PCM002"]["state"] = {"on": False, "bri": 200, "hue": 0, "sat": 0, "xy": [0.0, 0.0], "ct": 461, "alert": "none", "mode": "homeautomation", "effect": "none", "colormode": "ct", "reachable": True}
-lightTypes["PCM002"]["config"] = {"archetype": "hueplay", "function": "mixed", "direction": "omnidirectional","startup":{"mode":"safety","configured": True}}
-lightTypes["PCM002"]["dynamics"] = {"speed": 0, "speed_valid": False, "status": "none", "status_values": ["none", "dynamic_palette"]}
-
-lightTypes["915005733701"] = {"v1_static": {"type": "Extended color light", "swversion":"1.104.2","swconfigid":"772B0E5E","productid":"Philips-915005733701-1-A19ECLv5","manufacturername": "Signify Netherlands B.V."}}
-lightTypes["915005733701"]["v1_static"]["swupdate"] = {"state": "noupdates","lastinstall": "2020-12-09T19:13:52"}
-lightTypes["915005733701"]["v1_static"]["capabilities"] = {"certified": True,"control": {"colorgamut": [[0.6915,0.3083],[0.17,0.7],[0.1532,0.0475]],"colorgamuttype": "C","ct": {"max": 500,"min": 153},"maxlumen": 500,"mindimlevel": 1000},"streaming": {"proxy": True,"renderer": True}}
-lightTypes["915005733701"]["device"] = {"certified": True,"manufacturer_name": "Signify Netherlands B.V.","product_archetype": "hue_play","product_name": "Hue play lightbar","software_version": "1.104.2"}
-lightTypes["915005733701"]["state"] = {"on": False, "bri": 200, "hue": 0, "sat": 0, "xy": [0.0, 0.0], "ct": 461, "alert": "none", "mode": "homeautomation", "effect": "none", "colormode": "ct", "reachable": True}
-lightTypes["915005733701"]["config"] = {"archetype": "hueplay", "function": "mixed", "direction": "omnidirectional","startup":{"mode":"safety","configured": True}}
-lightTypes["915005733701"]["dynamics"] = {"speed": 0, "speed_valid": False, "status": "none", "status_values": ["none", "dynamic_palette"]}
-
-lightTypes["440400982841"] = {"v1_static": {"type": "Extended color light", "swversion":"1.104.2","swconfigid":"772B0E5E","productid":"Philips-440400982841-1-A19ECLv5","manufacturername": "Signify Netherlands B.V."}}
-lightTypes["440400982841"]["v1_static"]["swupdate"] = {"state": "noupdates","lastinstall": "2020-12-09T19:13:52"}
-lightTypes["440400982841"]["v1_static"]["capabilities"] = {"certified": True,"control": {"colorgamut": [[0.6915,0.3083],[0.17,0.7],[0.1532,0.0475]],"colorgamuttype": "C","ct": {"max": 500,"min": 153},"maxlumen": 500,"mindimlevel": 1000},"streaming": {"proxy": True,"renderer": True}}
-lightTypes["440400982841"]["device"] = {"certified": True,"manufacturer_name": "Signify Netherlands B.V.","product_archetype": "hue_play","product_name": "Hue play lightbar","software_version": "1.104.2"}
-lightTypes["440400982841"]["state"] = {"on": False, "bri": 200, "hue": 0, "sat": 0, "xy": [0.0, 0.0], "ct": 461, "alert": "none", "mode": "homeautomation", "effect": "none", "colormode": "ct", "reachable": True}
-lightTypes["440400982841"]["config"] = {"archetype": "hueplay", "function": "mixed", "direction": "omnidirectional","startup":{"mode":"safety","configured": True}}
-lightTypes["440400982841"]["dynamics"] = {"speed": 0, "speed_valid": False, "status": "none", "status_values": ["none", "dynamic_palette"]}
-
-lightTypes["440400982842"] = {"v1_static": {"type": "Extended color light", "swversion":"1.104.2","swconfigid":"772B0E5E","productid":"Philips-440400982842-1-A19ECLv5","manufacturername": "Signify Netherlands B.V."}}
-lightTypes["440400982842"]["v1_static"]["swupdate"] = {"state": "noupdates","lastinstall": "2020-12-09T19:13:52"}
-lightTypes["440400982842"]["v1_static"]["capabilities"] = {"certified": True,"control": {"colorgamut": [[0.6915,0.3083],[0.17,0.7],[0.1532,0.0475]],"colorgamuttype": "C","ct": {"max": 500,"min": 153},"maxlumen": 500,"mindimlevel": 1000},"streaming": {"proxy": True,"renderer": True}}
-lightTypes["440400982842"]["device"] = {"certified": True,"manufacturer_name": "Signify Netherlands B.V.","product_archetype": "hue_play","product_name": "Hue play lightbar","software_version": "1.104.2"}
-lightTypes["440400982842"]["state"] = {"on": False, "bri": 200, "hue": 0, "sat": 0, "xy": [0.0, 0.0], "ct": 461, "alert": "none", "mode": "homeautomation", "effect": "none", "colormode": "ct", "reachable": True}
-lightTypes["440400982842"]["config"] = {"archetype": "hueplay", "function": "mixed", "direction": "omnidirectional","startup":{"mode":"safety","configured": True}}
-lightTypes["440400982842"]["dynamics"] = {"speed": 0, "speed_valid": False, "status": "none", "status_values": ["none", "dynamic_palette"]}
-
-lightTypes["440400982843"] = {"v1_static": {"type": "Extended color light", "swversion":"1.104.2","swconfigid":"772B0E5E","productid":"Philips-440400982843-1-A19ECLv5","manufacturername": "Signify Netherlands B.V."}}
-lightTypes["440400982843"]["v1_static"]["swupdate"] = {"state": "noupdates","lastinstall": "2020-12-09T19:13:52"}
-lightTypes["440400982843"]["v1_static"]["capabilities"] = {"certified": True,"control": {"colorgamut": [[0.6915,0.3083],[0.17,0.7],[0.1532,0.0475]],"colorgamuttype": "C","ct": {"max": 500,"min": 153},"maxlumen": 500,"mindimlevel": 1000},"streaming": {"proxy": True,"renderer": True}}
-lightTypes["440400982843"]["device"] = {"certified": True,"manufacturer_name": "Signify Netherlands B.V.","product_archetype": "hue_play","product_name": "Hue play lightbar","software_version": "1.104.2"}
-lightTypes["440400982843"]["state"] = {"on": False, "bri": 200, "hue": 0, "sat": 0, "xy": [0.0, 0.0], "ct": 461, "alert": "none", "mode": "homeautomation", "effect": "none", "colormode": "ct", "reachable": True}
-lightTypes["440400982843"]["config"] = {"archetype": "hueplay", "function": "mixed", "direction": "omnidirectional","startup":{"mode":"safety","configured": True}}
-lightTypes["440400982843"]["dynamics"] = {"speed": 0, "speed_valid": False, "status": "none", "status_values": ["none", "dynamic_palette"]}
-
-## Hue Plugs
+## Hue Plug
 lightTypes["LOM001"] = {"v1_static": {"type": "On/Off plug-in unit","manufacturername": "Signify Netherlands B.V.","productname": "Hue Smart plug","swversion": "1.104.2","swconfigid": "A641B5AB","productid": "SmartPlug_OnOff_v01-00_01"}}
 lightTypes["LOM001"]["v1_static"]["swupdate"] = {"state": "noupdates","lastinstall": "2020-12-09T19:13:52"}
 lightTypes["LOM001"]["v1_static"]["capabilities"] = {"certified": True,"control": {},"streaming": {"renderer": False,"proxy": False}}
@@ -344,21 +295,13 @@ lightTypes["LOM010"]["state"] = {"on": False,"alert": "select","mode": "homeauto
 lightTypes["LOM010"]["config"] = {"archetype": "plug","function": "functional","direction": "omnidirectional","startup":{"mode": "safety","configured": True}}
 lightTypes["LOM010"]["dynamics"] = {"status": "none", "status_values": ["none"]}
 
-lightTypes["LOM011"] = {"v1_static": {"type": "On/Off plug-in unit","manufacturername": "Signify Netherlands B.V.","productname": "Hue Smart plug","swversion": "1.104.2","swconfigid": "A641B5AB","productid": "SmartPlug_OnOff_v01-00_01"}}
-lightTypes["LOM011"]["v1_static"]["swupdate"] = {"state": "noupdates","lastinstall": "2020-12-09T19:13:52"}
-lightTypes["LOM011"]["v1_static"]["capabilities"] = {"certified": True,"control": {},"streaming": {"renderer": False,"proxy": False}}
-lightTypes["LOM011"]["device"] = {"certified": True,"manufacturer_name": "Signify Netherlands B.V.", "model_id": "LOM011", "product_archetype": "plug","product_name": "Hue Smart plug","software_version": "1.104.2"}
-lightTypes["LOM011"]["state"] = {"on": False,"alert": "select","mode": "homeautomation","reachable": True}
-lightTypes["LOM011"]["config"] = {"archetype": "plug","function": "functional","direction": "omnidirectional","startup":{"mode": "safety","configured": True}}
-lightTypes["LOM011"]["dynamics"] = {"status": "none", "status_values": ["none"]}
-
-# Hue Spot
+# Hue Color Spot GU10
 lightTypes["LCG001"] = {"v1_static": {"type":"Extended color light", "manufacturername": "Signify Netherlands B.V.", "swversion": "1.104.2"}}
 lightTypes["LCG001"]["v1_static"]["swupdate"] = {"state": "noupdates","lastinstall": "2020-12-09T19:13:52"}
-lightTypes["LCG001"]["v1_static"]["capabilities"] = {"certified": True,"control": {"colorgamut": [[0.675,0.322],[0.409,0.518],[0.167,0.04]],"colorgamuttype": "B","ct": {"max": 500,"min": 153},"maxlumen": 600,"mindimlevel": 5000},"streaming": {"proxy": False,"renderer": True}}
-lightTypes["LCG001"]["device"] = {"certified": True,"manufacturer_name": "Signify Netherlands B.V.","product_archetype": "sultan_bulb","product_name": "Hue color spot","software_version": "1.104.2"}
+lightTypes["LCG001"]["v1_static"]["capabilities"] = {"certified": True,"control": {"colorgamut": [[0.675,0.322],[0.409,0.518],[0.167,0.04]],"colorgamuttype": "B","ct": {"max": 500,"min": 153},"maxlumen": 600,"mindimlevel": 5000},"streaming": {"proxy": True,"renderer": True}}
+lightTypes["LCG001"]["device"] = {"certified": True,"manufacturer_name": "Signify Netherlands B.V.","product_archetype": "spotbulb","product_name": "Hue color spot","software_version": "1.104.2"}
 lightTypes["LCG001"]["state"] = {"alert": "none", "bri":0, "colormode": "xy", "effect": "none","hue": 0, "mode": "homeautomation","on": False,"reachable": True, "sat": 0,"xy": [0.408,0.517]}
-lightTypes["LCG001"]["config"] = {"archetype": "sultanbulb","direction": "omnidirectional","function": "mixed","startup": {"configured": True, "mode": "safety"}}
+lightTypes["LCG001"]["config"] = {"archetype": "spotbulb","direction": "omnidirectional","function": "mixed","startup": {"configured": True, "mode": "safety"}}
 lightTypes["LCG001"]["dynamics"] = {"speed": 0, "speed_valid": False, "status": "none", "status_values": ["none", "dynamic_palette"]}
 
 
