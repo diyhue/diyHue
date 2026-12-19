@@ -77,6 +77,9 @@ class Scene():
         # fall back to "active" when the key is absent.
         self.status = data["recall"]["action"] if "recall" in data else "active"
         for light, state in self.lightstates.items():
+            # Use a copy: what is changed for this recall (transition time,
+            # brightness limits of the light) must not be stored in the scene.
+            state = state.copy()
             logging.debug(state)
             light.state.update(state)
             light.updateLightState(state)
@@ -158,7 +161,7 @@ class Scene():
                 if bri_value is None or bri_value == "null":
                     bri_value = 1
                 v2State["dimming"] = {
-                    "brightness": round(float(bri_value) / 2.54, 2)
+                    "brightness": min(round(float(bri_value) / 2.54, 2), 100.0)
                 }
                 #v2State["dimming_delta"] = {}
 
@@ -207,7 +210,7 @@ class Scene():
                 if light():
                     lights.append(light)
         else:
-            for light in self.lightstates.keys():
+            for light in self.lights:
                 if light():
                     lights.append(light)
         for light in lights:

@@ -3,6 +3,13 @@ name: diyHue CI Build
 on:
   push:
 
+# Runs on the same ref publish the same mutable tags (latest, <branch>) and
+# retag_arch rewrites them in place; overlapping runs race and one of them ends
+# up wrapping a tag that the other already turned into a manifest list.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -44,7 +51,7 @@ jobs:
 
       - name: Build docker image
         run: |
-          docker buildx build --builder mybuilder --platform=${{ matrix.arch }} --build-arg TARGETPLATFORM=${{ matrix.arch }} --cache-from=type=local,src=/tmp/.buildx-cache --cache-to=type=local,dest=/tmp/.buildx-cache -t diyhue/diyhue:ci -f ./.build/Dockerfile --load .
+          docker buildx build --builder mybuilder --provenance=false --sbom=false --platform=${{ matrix.arch }} --build-arg TARGETPLATFORM=${{ matrix.arch }} --cache-from=type=local,src=/tmp/.buildx-cache --cache-to=type=local,dest=/tmp/.buildx-cache -t diyhue/diyhue:ci -f ./.build/Dockerfile --load .
 
       - name: Save tarball
         run: |
@@ -353,39 +360,30 @@ jobs:
             echo "${{ secrets.CR_PAT }}" | docker login ${{ matrix.registry }} -u "${{ secrets.CR_USER }}" --password-stdin
           fi
 
-      - name: Commit ID
-        if: ${{ github.sha != '' }}
+      - name: Wrap images in arch-annotated manifest lists
         run: |
-          docker manifest create ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${GITHUB_REF##*/}-$GITHUB_SHA ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${GITHUB_REF##*/}-$GITHUB_SHA
-          docker manifest annotate ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${GITHUB_REF##*/}-$GITHUB_SHA ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${GITHUB_REF##*/}-$GITHUB_SHA --arch arm --variant ${{ matrix.version }}
-          docker manifest push ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${GITHUB_REF##*/}-$GITHUB_SHA
-
-      - name: Run ID
-        run: |
-          docker manifest create ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${{ github.run_number }} ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${{ github.run_number }}
-          docker manifest annotate ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${{ github.run_number }} ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${{ github.run_number }} --arch arm --variant ${{ matrix.version }}
-          docker manifest push ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${{ github.run_number }}
-
-      - name: Latest
-        if: ${{ github.ref == 'refs/heads/master' }}
-        run: |
-          docker manifest create ${DOCKER_REPO}:${{ matrix.arch_friendly }}-latest ${DOCKER_REPO}:${{ matrix.arch_friendly }}-latest
-          docker manifest annotate ${DOCKER_REPO}:${{ matrix.arch_friendly }}-latest ${DOCKER_REPO}:${{ matrix.arch_friendly }}-latest --arch arm --variant ${{ matrix.version }}
-          docker manifest push ${DOCKER_REPO}:${{ matrix.arch_friendly }}-latest
-
-      - name: Branch
-        if: ${{ startsWith(github.ref, 'refs/heads/') }}
-        run: |
-          docker manifest create ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${GITHUB_REF##*/} ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${GITHUB_REF##*/}
-          docker manifest annotate ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${GITHUB_REF##*/} ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${GITHUB_REF##*/} --arch arm --variant ${{ matrix.version }}
-          docker manifest push ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${GITHUB_REF##*/}
-
-      - name: Tag
-        if: ${{ startsWith(github.ref, 'refs/tags/') }}
-        run: |
-          docker manifest create ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${GITHUB_REF##*/} ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${GITHUB_REF##*/}
-          docker manifest annotate ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${GITHUB_REF##*/} ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${GITHUB_REF##*/} --arch arm --variant ${{ matrix.version }}
-          docker manifest push ${DOCKER_REPO}:${{ matrix.arch_friendly }}-${GITHUB_REF##*/}
+          # Idempotent: if a tag is already a manifest list (from an earlier or
+          # overlapping run), wrap the image inside it instead of the list itself,
+          # since `docker manifest create` refuses manifest lists as sources.
+          retag() {
+            local tag="${DOCKER_REPO}:$1"
+            local digest
+            digest=$(docker manifest inspect -v "$tag" | jq -r 'if type == "array" then .[0].Descriptor.digest else .Descriptor.digest end')
+            docker manifest rm "$tag" >/dev/null 2>&1 || true
+            docker manifest create "$tag" "${DOCKER_REPO}@${digest}"
+            docker manifest annotate "$tag" "${DOCKER_REPO}@${digest}" --arch arm --variant ${{ matrix.version }}
+            docker manifest push --purge "$tag"
+            echo "$tag published"
+          }
+          ARCH=${{ matrix.arch_friendly }}
+          REF_NAME=${GITHUB_REF##*/}
+          retag "${ARCH}-${REF_NAME}-${GITHUB_SHA}"
+          retag "${ARCH}-${{ github.run_number }}"
+          if [ "${GITHUB_REF}" == "refs/heads/master" ]; then
+            retag "${ARCH}-latest"
+          fi
+          # refs/heads/* and refs/tags/* both publish ${ARCH}-${REF_NAME}
+          retag "${ARCH}-${REF_NAME}"
 
   cleanup_failed:
     needs: [build, test]

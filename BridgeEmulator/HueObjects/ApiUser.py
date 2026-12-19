@@ -1,12 +1,15 @@
 from datetime import datetime, timezone
 
 class ApiUser():
-    def __init__(self, username, name, client_key, create_date=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"), last_use_date=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")):
+    def __init__(self, username, name, client_key, create_date=None, last_use_date=None):
+        # Defaults are evaluated per call: a default in the signature would be
+        # the time the module was imported, shared by every new user.
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
         self.username = username
         self.name = name
         self.client_key = client_key
-        self.create_date = create_date
-        self.last_use_date = last_use_date
+        self.create_date = create_date if create_date is not None else now
+        self.last_use_date = last_use_date if last_use_date is not None else now
 
     def getV1Api(self):
         return {"name": self.name, "create date": self.create_date, "last use date": self.last_use_date}

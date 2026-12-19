@@ -340,7 +340,8 @@ class Light():
             if bri_value is None or bri_value == "null":
                 bri_value = 1
             result["dimming"] = {
-                "brightness": round(float(bri_value) / 2.54, 2),
+                # v1 bri can be 255, but the v2 percentage must not exceed 100
+                "brightness": min(round(float(bri_value) / 2.54, 2), 100.0),
                 "min_dim_level": 0.1  # Adjust this value as needed
             }
             result["dimming_delta"] = {}

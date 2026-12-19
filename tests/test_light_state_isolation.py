@@ -115,7 +115,9 @@ class SharedLightStateTests(unittest.TestCase):
         try:
             with patch.object(views, "bridgeConfig", {"lights": lights}):
                 for light_id in ("1", "2"):
-                    with app.test_request_context(method="POST", json={light_id: "LCT015"}):
+                    # /light-types needs a web login, except from the bridge host itself
+                    with app.test_request_context(method="POST", json={light_id: "LCT015"},
+                                                  environ_base={"REMOTE_ADDR": "127.0.0.1"}):
                         self.assertEqual(views.get_light_types(), "success")
             lights["1"].state["on"] = True
             lights["1"].state["ct"] = 153

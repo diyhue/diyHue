@@ -502,8 +502,15 @@ def on_message(client, userdata, msg):
                         )
                         if "buttonevent" in convertedPayload and convertedPayload["buttonevent"] in [1001, 2001, 3001, 4001, 5001] and not z2m_sends_hold_repeats:
                             Thread(target=longPressButton, args=[device, convertedPayload["buttonevent"]]).start()
-                        rulesProcessor(device, current_time)
-                        checkBehaviorInstances(device)
+                        # A message without an action (battery report, link
+                        # quality, OTA check) carries no new event - only
+                        # "lastupdated" changed. The triggers must not run for
+                        # it: device.state still holds the buttonevent of the
+                        # last real press, so they would repeat that press and
+                        # recall the scene again. See #1187.
+                        if len(convertedPayload) > 1:
+                            rulesProcessor(device, current_time)
+                            checkBehaviorInstances(device)
                     elif device.getObjectPath()["resource"] == "lights":
                         state = {"reachable": True}
                         v2State = {}
@@ -516,7 +523,7 @@ def on_message(client, userdata, msg):
                             device.genStreamEvent(v2State)
                         if "brightness" in data:
                             state["bri"] = data["brightness"]
-                            v2State.update({"dimming": {"brightness": round(state["bri"] / 2.54, 2)}})
+                            v2State.update({"dimming": {"brightness": min(round(state["bri"] / 2.54, 2), 100.0)}})
                             device.genStreamEvent(v2State)
                         # Smart plugs report their measurements; keep them in the
                         # light state so the WebUI can show them.

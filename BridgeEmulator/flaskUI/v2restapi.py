@@ -1,15 +1,15 @@
 import configManager
 import logManager
-from HueObjects import Group, EntertainmentConfiguration, Scene, BehaviorInstance, GeofenceClient, SmartScene, StreamEvent
+from HueObjects import Group, EntertainmentConfiguration, Scene, BehaviorInstance, GeofenceClient, SmartScene, StreamEvent, bridgeEntertainmentId
 import uuid
 import json
+import math
 import weakref
 from flask_restful import Resource
 from flask import request
 from services.entertainment import entertainmentService
 from services.updateManager import bridge_software_version
-from threading import Thread
-from time import sleep
+from threading import Thread, Event
 from functions.core import nextFreeId
 from datetime import datetime, timezone
 from functions.scripts import behaviorScripts
@@ -19,6 +19,9 @@ from functions.daylightSensor import daylightSensor
 logging = logManager.logger.get_logger(__name__)
 
 bridgeConfig = configManager.bridgeConfig.yaml_config
+
+# Longest wait of an entertainment start for the DTLS server (was a fixed 1 s).
+ENTERTAINMENT_READY_TIMEOUT = 1.0
 
 v2Resources = {"light": {}, "scene": {}, "smart_scene": {}, "grouped_light": {}, "room": {}, "zone": {
 }, "entertainment": {}, "entertainment_configuration": {}, "zigbee_connectivity": {}, "zigbee_device_discovery": {}, "device": {}, "device_power": {},
@@ -36,7 +39,7 @@ def stopSmartScenesOn(group):
 
 def getObject(element, v2uuid):
     if element in ["behavior_instance"]:
-        return bridgeConfig[element][v2uuid]
+        return bridgeConfig[element].get(v2uuid, False)
     elif element in v2Resources and v2uuid in v2Resources[element]:
         logging.debug("Cache Hit for " + element)
         return v2Resources[element][v2uuid]()
@@ -84,7 +87,9 @@ def authorizeV2(headers):
     return []
 
 def v2BridgeEntertainment():
-    return {"id": "57a9ebc9-406d-4a29-a4ff-42acee9e9be7",
+    # The same id as in the bridge device's services and in the stream_proxy
+    # node of the entertainment configurations.
+    return {"id": bridgeEntertainmentId(bridgeConfig["config"]["bridgeid"]),
             "owner": {
                 "rid": str(uuid.uuid5(uuid.NAMESPACE_URL, bridgeConfig["config"]["bridgeid"] + 'device')),
                 "rtype": "device"
@@ -186,7 +191,6 @@ def v2Bridge():
     return {
         "bridge_id": bridge_id.lower(),
         "id": str(uuid.uuid5(uuid.NAMESPACE_URL, bridge_id + 'bridge')),
-        "id_v1": "",
         "owner": {"rid": str(uuid.uuid5(uuid.NAMESPACE_URL, bridge_id + 'device')), "rtype": "device"},
         "time_zone": {"time_zone": bridgeConfig["config"]["timezone"]},
         "type": "bridge"
@@ -207,8 +211,8 @@ def geoLocation():
 def v2BridgeDevice():
     config = bridgeConfig["config"]
     bridge_id = config["bridgeid"]
+    # A real bridge has no id_v1 on its device and bridge resources.
     result = {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, bridge_id + 'device')), "type": "device"}
-    result["id_v1"] = ""
     result["metadata"] = {"archetype": "bridge_v2", "name": config["name"]}
     result["identify"] = {}
     result["product_data"] = {
@@ -223,7 +227,7 @@ def v2BridgeDevice():
         {"rid": str(uuid.uuid5(uuid.NAMESPACE_URL, bridge_id + 'bridge')), "rtype": "bridge"},
         {"rid": str(uuid.uuid5(uuid.NAMESPACE_URL, bridge_id + 'zigbee_connectivity')), "rtype": "zigbee_connectivity"},
         {"rid": str(uuid.uuid5(uuid.NAMESPACE_URL, bridge_id + 'zigbee_device_discovery')), "rtype": "zigbee_device_discovery"},
-        {"rid": str(uuid.uuid5(uuid.NAMESPACE_URL, bridge_id + 'entertainment')), "rtype": "entertainment"}
+        {"rid": bridgeEntertainmentId(bridge_id), "rtype": "entertainment"}
     ]
     return result
 
@@ -238,6 +242,105 @@ def v2DiyHueBridge():
         "remote_api_enabled": bridgeConfig["config"]["Remote API enabled"],
         "remote_discovery": bridgeConfig["config"]["discovery"]
     }
+
+# diyhue resource property -> bridge config key; hue_essentials_key is read-only
+DIYHUE_WRITABLE = {"remote_api_enabled": "Remote API enabled", "remote_discovery": "discovery"}
+
+def _v2Error(description, status):
+    return {"errors": [{"description": description}], "data": []}, status
+
+ENTERTAINMENT_CONFIGURATION_TYPES = ("screen", "monitor", "music", "3dspace", "other")
+
+def _isCoordinate(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+def entertainmentConfigurationChanges(area, putDict):
+    """Validate name, configuration_type and locations of a PUT on an entertainment configuration.
+
+    Returns (attributes, locations, error). locations is the new member list as
+    [(light, positions)], or None when the request does not change it.
+    service_locations is the complete member list: members that stay keep
+    their place (and channel order), new ones follow in request order.
+    """
+    attributes = {}
+    if "metadata" in putDict:
+        metadata = putDict["metadata"]
+        if not isinstance(metadata, dict):
+            return None, None, _v2Error("metadata must be an object", 400)
+        if "name" in metadata:
+            if not isinstance(metadata["name"], str) or not metadata["name"].strip():
+                return None, None, _v2Error("metadata.name must be a non-empty string", 400)
+            attributes["name"] = metadata["name"]
+    if "configuration_type" in putDict:
+        if putDict["configuration_type"] not in ENTERTAINMENT_CONFIGURATION_TYPES:
+            return None, None, _v2Error("invalid configuration_type", 400)
+        attributes["configuration_type"] = putDict["configuration_type"]
+    if "locations" not in putDict:
+        return attributes, None, None
+    serviceLocations = putDict["locations"].get("service_locations") if isinstance(putDict["locations"], dict) else None
+    if not isinstance(serviceLocations, list) or not serviceLocations:
+        return None, None, _v2Error("locations.service_locations must list the entertainment services", 400)
+    requested = {}
+    for element in serviceLocations:
+        service = element.get("service") if isinstance(element, dict) else None
+        light = False
+        if isinstance(service, dict) and service.get("rtype") == "entertainment":
+            light = getObject("entertainment", service.get("rid"))
+        if not light:
+            return None, None, _v2Error("unknown entertainment service in locations", 400)
+        if light in requested:
+            return None, None, _v2Error("entertainment service listed twice in locations", 400)
+        positions = element.get("positions")
+        if positions is None and "position" in element:  # older clients send a single position
+            positions = [element["position"]]
+        if not isinstance(positions, list) or not positions or not all(
+                isinstance(position, dict) and all(_isCoordinate(position.get(axis)) for axis in "xyz") for position in positions):
+            return None, None, _v2Error("positions need finite numbers x, y and z", 400)
+        requested[light] = [{"x": position["x"], "y": position["y"], "z": position["z"]} for position in positions]
+    current = [(light(), area.locations.get(light())) for light in area.lights if light()]
+    order = [light for light, positions in current if light in requested]
+    order += [light for light in requested if light not in order]
+    locations = [(light, requested[light]) for light in order]
+    if locations == current:
+        return attributes, None, None
+    if area.stream["active"]:
+        # The running stream maps its channels to these lights.
+        return None, None, _v2Error("Cannot change the locations of an entertainment configuration while it is streaming", 409)
+    return attributes, locations, None
+
+def getDiyHue(resourceid):
+    if "user" not in authorizeV2(request.headers):
+        return "", 403
+    resource = v2DiyHueBridge()
+    if resourceid != resource["id"]:
+        return _v2Error("Not Found", 404)
+    return {"errors": [], "data": [resource]}
+
+def putDiyHue(resourceid=None):
+    """PUT /clip/v2/resource/diyhue[/<id>]: change the diyHue specific settings."""
+    if "user" not in authorizeV2(request.headers):
+        return "", 403
+    resource = v2DiyHueBridge()
+    if resourceid is not None and resourceid != resource["id"]:
+        return _v2Error("Not Found", 404)
+    putDict = request.get_json(force=True, silent=True)
+    if not isinstance(putDict, dict) or not putDict:
+        return _v2Error("Body must be a JSON object", 400)
+    for key, value in putDict.items():
+        if key not in DIYHUE_WRITABLE:
+            return _v2Error("Property " + key + " can not be changed", 400)
+        if not isinstance(value, bool):
+            return _v2Error("Property " + key + " must be a boolean", 400)
+    for key, value in putDict.items():
+        bridgeConfig["config"][DIYHUE_WRITABLE[key]] = value
+    configManager.bridgeConfig.mark_dirty("config")
+    event = {"id": resource["id"], "id_v1": "", "type": "diyhue"}
+    event.update(putDict)
+    StreamEvent({"creationtime": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 "data": [event],
+                 "id": str(uuid.uuid4()),
+                 "type": "update"})
+    return {"errors": [], "data": [{"rid": resource["id"], "rtype": "diyhue"}]}
 
 class AuthV1(Resource):
     def get(self):
@@ -335,6 +438,18 @@ class ClipV2(Resource):
                 data.append(lightlevel)
 
         return {"errors": [], "data": data}
+
+
+def v2ResourceFromCollection(resource, resourceid):
+    """Find a resource by id in its collection. Covers the resources of the
+    bridge itself (bridge, device, zigbee_connectivity, entertainment ...),
+    which getObject does not resolve."""
+    response = ClipV2Resource().get(resource)
+    if isinstance(response, dict):
+        for item in response.get("data", []):
+            if item.get("id") == resourceid:
+                return item
+    return None
 
 
 class ClipV2Resource(Resource):
@@ -452,6 +567,11 @@ class ClipV2Resource(Resource):
             del response["data"]
 
         return response
+
+    def put(self, resource):
+        if resource == "diyhue":  # singleton, like the Hue bridge resource
+            return putDiyHue()
+        return _v2Error("The method is not allowed for this resource", 405)
 
     def post(self, resource):
         # logging.debug(request.headers)
@@ -594,8 +714,13 @@ class ClipV2Resource(Resource):
             }, 500
 
         # return message
+        if resource == "entertainment_configuration":
+            # The area's own id is derived from id_v2 (id_v2 is its grouped_light)
+            rid = newObject.getV2Api()["id"]
+        else:
+            rid = newObject.id_v2
         returnMessage = {"data": [{
-            "rid": newObject.id_v2,
+            "rid": rid,
             "rtype": resource}
         ], "errors": []}
 
@@ -605,13 +730,18 @@ class ClipV2Resource(Resource):
 
 class ClipV2ResourceId(Resource):
     def get(self, resource, resourceid):
+        if resource == "diyhue":
+            return getDiyHue(resourceid)
         # logging.debug(request.headers)
         authorisation = authorizeV2(request.headers)
         if "user" not in authorisation:
             return "", 403
         object = getObject(resource, resourceid)
         if not object:
-            return {"errors": [], "data": []}
+            item = v2ResourceFromCollection(resource, resourceid)
+            if item is None:
+                return _v2Error("Not Found", 404)
+            return {"errors": [], "data": [item]}
 
         if resource in ["scene", "light", "smart_scene"]:
             return {"errors": [], "data": [object.getV2Api()]}
@@ -649,6 +779,8 @@ class ClipV2ResourceId(Resource):
             return {"errors": [], "data": [object.getLightlevel()]}
 
     def put(self, resource, resourceid):
+        if resource == "diyhue":
+            return putDiyHue(resourceid)
         logging.debug(request.headers)
         authorisation = authorizeV2(request.headers)
         if "user" not in authorisation:
@@ -656,17 +788,33 @@ class ClipV2ResourceId(Resource):
         putDict = request.get_json(force=True)
         logging.info(putDict)
         object = getObject(resource, resourceid)
+        if not object and v2ResourceFromCollection(resource, resourceid) is None:
+            return _v2Error("Not Found", 404)
         if resource == "light":
             object.setV2State(putDict)
         elif resource == "entertainment_configuration":
+            attributes, locations, error = entertainmentConfigurationChanges(object, putDict)
+            if error:
+                return error
+            if attributes or locations is not None:
+                if locations is not None:
+                    object.lights = [weakref.ref(light) for light, positions in locations]
+                    object.locations = weakref.WeakKeyDictionary(dict(locations))
+                object.update_attr(attributes)  # sends the update event
+                configManager.bridgeConfig.mark_dirty("groups")
             if "action" in putDict:
                 if putDict["action"] == "start":
                     if not object.stream["active"]:
                         logging.info("start hue entertainment")
                         object.update_attr({"stream": {"active": True, "owner": authorisation["user"].username, "proxymode": "auto", "proxynode": "/bridge"}})
+                        # Answer once the DTLS server listens (the worker sets
+                        # the event): the client sends its ClientHello right
+                        # after this answer.
+                        ready = Event()
+                        object.stream["_ready"] = ready
                         Thread(target=entertainmentService, args=[
                                object, authorisation["user"]]).start()
-                        sleep(1)
+                        ready.wait(ENTERTAINMENT_READY_TIMEOUT)
                 elif putDict["action"] == "stop":
                     logging.info("stop entertainment")
                     # active False ends the worker even if _proc is not stored yet.
@@ -808,7 +956,7 @@ class ClipV2ResourceId(Resource):
         response = {"data": [{
             "rid": resourceid,
             "rtype": resource
-        }]}
+        }], "errors": []}
 
         return response
 

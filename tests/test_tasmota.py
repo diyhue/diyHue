@@ -40,5 +40,11 @@ class ColorParsingTests(unittest.TestCase):
                 self.assertTrue(state["on"])
 
 
+class LightWithoutColorTests(unittest.TestCase):
+    def test_reports_the_v1_maximum(self):
+        # 255 is outside the v1 range 1..254 and became 100.39 % in the v2 API.
+        self.assertEqual(light_state({"POWER": "ON"})["bri"], 254)
+
+
 if __name__ == "__main__":
     unittest.main()

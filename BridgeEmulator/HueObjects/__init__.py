@@ -1,19 +1,53 @@
 import uuid
 import logManager
 import random
+import queue
+import threading
+from collections import deque
 
 logging = logManager.logger.get_logger(__name__)
 
-eventstream = []
+# Event stream fan-out: every connected /eventstream client gets its own queue
+# (subscribeEvents) and StreamEvent puts each event into all of them, so no
+# client misses an event or gets one twice and nothing has to poll.
+# SimpleQueue instead of Queue: StreamEvent is also called from __del__, which
+# garbage collection can run in the middle of another put, and only SimpleQueue
+# is reentrant there. The bound is kept by dropping the oldest event.
+EVENT_QUEUE_SIZE = 1000
+_subscribers = ()  # replaced, never mutated: StreamEvent iterates without a lock
+_subscribersLock = threading.Lock()
+
+# Bounded history of the latest events (tests, diagnostics); not used for delivery.
+eventstream = deque(maxlen=200)
+
 def StreamEvent(message):
     eventstream.append(message)
+    for events in _subscribers:
+        while events.qsize() >= EVENT_QUEUE_SIZE:  # slow client: drop the oldest, never block
+            try:
+                events.get_nowait()
+            except queue.Empty:
+                break
+        events.put(message)
+
+def subscribeEvents():
+    global _subscribers
+    events = queue.SimpleQueue()
+    with _subscribersLock:
+        _subscribers = _subscribers + (events,)
+    return events
+
+def unsubscribeEvents(events):
+    global _subscribers
+    with _subscribersLock:
+        _subscribers = tuple(q for q in _subscribers if q is not events)
 
 def v1StateToV2(v1State):
     v2State = {}
     if "on" in v1State:
         v2State["on"] = {"on": v1State["on"]}
     if "bri" in v1State:
-        v2State["dimming"] = {"brightness": round(v1State["bri"] / 2.54, 2)}
+        v2State["dimming"] = {"brightness": min(round(v1State["bri"] / 2.54, 2), 100.0)}
     if "ct" in v1State:
         v2State["color_temperature"] = {"mirek": v1State["ct"], "color_temperature_delta": {}}
     if "xy" in v1State:
@@ -45,6 +79,16 @@ def v2StateToV1(v2State):
 
 def genV2Uuid():
     return str(uuid.uuid4())
+
+_bridgeEntertainmentIds = {}
+def bridgeEntertainmentId(bridgeid):
+    """Id of the bridge's own entertainment service, the stream proxy of every
+    entertainment configuration. Cached because getV2Api of an entertainment
+    configuration runs on every entertainment frame."""
+    rid = _bridgeEntertainmentIds.get(bridgeid)
+    if rid is None:
+        rid = _bridgeEntertainmentIds[bridgeid] = str(uuid.uuid5(uuid.NAMESPACE_URL, bridgeid + 'entertainment'))
+    return rid
 
 def generate_unique_id():
     rand_bytes = [random.randrange(0, 256) for _ in range(3)]
@@ -117,7 +161,9 @@ def setGroupAction(group, state, scene=None):
 
 
 def incProcess(state, data):
-    if "bri_inc" in data:
+    # Each *_inc is independent: a request may carry several of them. Skip an
+    # increment the state has no value for (e.g. ct_inc on a dimmable light).
+    if "bri_inc" in data and "bri" in state:
         state["bri"] += data["bri_inc"]
         if state["bri"] > 254:
             state["bri"] = 254
@@ -125,7 +171,7 @@ def incProcess(state, data):
             state["bri"] = 1
         del data["bri_inc"]
         data["bri"] = state["bri"]
-    elif "ct_inc" in data:
+    if "ct_inc" in data and "ct" in state:
         state["ct"] += data["ct_inc"]
         if state["ct"] > 500:
             state["ct"] = 500
@@ -133,7 +179,7 @@ def incProcess(state, data):
             state["ct"] = 153
         del data["ct_inc"]
         data["ct"] = state["ct"]
-    elif "hue_inc" in data:
+    if "hue_inc" in data and "hue" in state:
         state["hue"] += data["hue_inc"]
         if state["hue"] > 65535:
             state["hue"] -= 65535
@@ -141,7 +187,7 @@ def incProcess(state, data):
             state["hue"] += 65535
         del data["hue_inc"]
         data["hue"] = state["hue"]
-    elif "sat_inc" in data:
+    if "sat_inc" in data and "sat" in state:
         state["sat"] += data["sat_inc"]
         if state["sat"] > 254:
             state["sat"] = 254

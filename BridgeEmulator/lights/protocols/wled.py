@@ -5,7 +5,7 @@ import math
 import logManager
 import requests
 from functions.colors import convert_rgb_xy, convert_xy
-from time import sleep
+from time import sleep, monotonic
 from zeroconf import IPVersion, ServiceBrowser, ServiceStateChange, Zeroconf
 
 logging = logManager.logger.get_logger(__name__)
@@ -162,6 +162,10 @@ def send_light_data(c, light, data):
     c.sendJson(state)
 
 def get_light_state(light):
+    # No HTTP polling while the light streams: the frames arrive over UDP and
+    # the requests only load the controller and the WiFi.
+    if light.state.get("mode") == "streaming":
+        return {}
     ip = light.protocol_cfg['ip']
     if ip in Connections:
         c = Connections[ip]
@@ -222,14 +226,27 @@ class WledDevice:
         self.segmentCount = len(self.segments)
         self.udpPort = self.state['info']['udpport']
 
+    HTTP_TIMEOUT = 2      # s; without a timeout a hanging request blocked the state sync
+    STATE_CACHE = 2.0     # s; all segments of a device share one request per sync round
+
     def getLightState(self):
-        with urllib.request.urlopen(self.url + '/json') as resp:
+        # /json/si is state + info, without the effect and palette names of /json
+        with urllib.request.urlopen(self.url + '/json/si', timeout=self.HTTP_TIMEOUT) as resp:
             data = json.loads(resp.read())
             return data
 
+    def _cachedLightState(self):
+        now = monotonic()
+        cached = getattr(self, "_state_cache", None)
+        if cached is not None and now - cached[0] < self.STATE_CACHE:
+            return cached[1]
+        data = self.getLightState()
+        self._state_cache = (now, data)
+        return data
+
     def getSegState(self, seg):
         state = {}
-        data = self.getLightState()['state']
+        data = self._cachedLightState()['state']
         seg = data['seg'][seg]
         # send_light_data sends Hue's 1-254 as bri + 1, so undo that and keep the
         # value in Hue's range (WLED's 255 would otherwise come back as 255).
@@ -261,4 +278,5 @@ class WledDevice:
         jsondata = json.dumps(data)
         jsondataasbytes = jsondata.encode('utf-8')
         req.add_header('Content-Length', len(jsondataasbytes))
-        response = urllib.request.urlopen(req, jsondataasbytes)
+        self._state_cache = None
+        response = urllib.request.urlopen(req, jsondataasbytes, timeout=self.HTTP_TIMEOUT)

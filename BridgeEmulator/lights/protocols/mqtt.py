@@ -53,10 +53,17 @@ def set_light(light, data):
             payload['color'] = { 'r': color[0], 'g': color[1], 'b': color[2] }
         messages.append({"topic": topic, "payload": json.dumps(payload)})
     logging.debug("MQTT publish to: " + json.dumps(messages))
+    # Imported here: configManager imports this module while it loads.
+    import configManager
+    # Use the current broker settings. The copy stored with the light dates from
+    # discovery and is only a fallback when no broker is configured.
+    mqtt_config = configManager.bridgeConfig.yaml_config["config"].get("mqtt", {})
+    if "mqttServer" not in mqtt_config:
+        mqtt_config = light.protocol_cfg["mqtt_server"]
     auth = None
-    if light.protocol_cfg["mqtt_server"]["mqttUser"] != "" and light.protocol_cfg["mqtt_server"]["mqttPassword"] != "":
-        auth = {'username':  light.protocol_cfg["mqtt_server"]["mqttUser"], 'password':  light.protocol_cfg["mqtt_server"]["mqttPassword"]}
-    publish.multiple(messages, hostname= light.protocol_cfg["mqtt_server"]["mqttServer"], port= light.protocol_cfg["mqtt_server"]["mqttPort"], auth=auth)
+    if mqtt_config["mqttUser"] != "" and mqtt_config["mqttPassword"] != "":
+        auth = {'username': mqtt_config["mqttUser"], 'password': mqtt_config["mqttPassword"]}
+    publish.multiple(messages, hostname=mqtt_config["mqttServer"], port=mqtt_config["mqttPort"], auth=auth)
 
 def get_light_state(light):
     return {}

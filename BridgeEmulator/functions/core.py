@@ -1,9 +1,34 @@
+import ipaddress
 
 def nextFreeId(bridgeConfig, element):
     i = 1
     while (str(i)) in bridgeConfig[element]:
         i += 1
     return str(i)
+
+
+def isLoopback(address):
+    """True for a loopback address (127.0.0.0/8, ::1, ::ffff:127.0.0.1)."""
+    try:
+        ip = ipaddress.ip_address(address or "")
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback
+
+
+def hideClientKeys(data):
+    """Replace every client_key (entertainment PSK and the like) in place."""
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if key == "client_key":
+                data[key] = "privately"
+            else:
+                hideClientKeys(value)
+    elif isinstance(data, list):
+        for value in data:
+            hideClientKeys(value)
 
 
 def staticConfig():
