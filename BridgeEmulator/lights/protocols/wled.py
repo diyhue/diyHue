@@ -115,6 +115,10 @@ def set_light(light, data):
 
 
 
+# Keep WLED HTTP JSON payloads comfortably under ESP8266/ESP32 buffer limits:
+# compact "RRGGBB" (~9 B/LED) fits <=150 LEDs (~1.35 KB) in one POST; indexed
+# chunking [idx, "RRGGBB", ...] (~13 B/LED) keeps each POST ~1.1 KB.
+GRADIENT_SINGLE_REQUEST_MAX = 150
 GRADIENT_CHUNK_SIZE = 80
 
 
@@ -165,10 +169,12 @@ def _send_gradient(c, light, seg, gradient):
         return False
     pixels = _build_gradient_pixels(rgbs, count, mode)
     seg["fx"] = 0
+    # Freeze the segment so WLED keeps seg.i per-pixel overrides instead of overwriting them.
     seg["frz"] = True
+    # Keep col[0] representative for WLED state and diyHue readback.
     seg["col"] = [rgbs[0]]
     hex_pixels = [f"{r:02X}{g:02X}{b:02X}" for r, g, b in pixels]
-    if count <= 150:
+    if count <= GRADIENT_SINGLE_REQUEST_MAX:
         chunk_seg = dict(seg)
         chunk_seg["i"] = hex_pixels
         c.sendJson({"seg": [chunk_seg]})
