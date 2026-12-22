@@ -95,7 +95,7 @@ sensorTypes["SML003"] = {
 sensorTypes["Motion Sensor-A"] = {
     "ZLLTemperature": {
         "state": {"temperature": 2100, "lastupdated": "none"},
-        "config": {"on": True, "battery": 100, "reachable": True, "alert": "none", "ledindication": False, "usertest": False, "pending": []},
+        "config": {"on": True, "reachable": True, "alert": "none", "ledindication": False, "usertest": False, "pending": []},
         "static": {"swupdate": {"state": "noupdates", "lastinstall": "2021-03-16T21:16:40Z"}, "manufacturername": "OSRAM", "productname": "Smart+ Motion Sensor", "swversion": "", "capabilities": {"certified": False, "primary": False}}
     },
     "ZLLPresence": {
@@ -105,7 +105,7 @@ sensorTypes["Motion Sensor-A"] = {
     },
     "ZLLLightLevel": {
         "state": {"dark": True, "daylight": False, "lightlevel": 6000, "lastupdated": "none"},
-        "config": {"on": True, "battery": 100, "reachable": True, "alert": "none", "tholddark": 9346, "tholdoffset": 7000, "ledindication": False, "usertest": False, "pending": []},
+        "config": {"on": True, "reachable": True, "alert": "none", "tholddark": 9346, "tholdoffset": 7000, "ledindication": False, "usertest": False, "pending": []},
         "static": {"swupdate": {"state": "noupdates", "lastinstall": "2021-03-16T21:16:40Z"}, "manufacturername": "OSRAM", "productname": "Smart+ Motion Sensor", "swversion": "", "capabilities": {"certified": False, "primary": False}}
     }
 }
@@ -144,6 +144,9 @@ sensorTypes["RDM002"] = {
     }
 }
 
+#Sensor types that have multi functions within one device and therefore the same handling in the bridge.
+MULTI_SENSOR_MODELS = ("SML001", "SML002", "SML003", "Motion Sensor-A", "RDM002")
+
 # Hue dimmer switch (4-button, various regional variants)
 sensorTypes["RWL021"] = {
     "ZLLSwitch": {
@@ -157,7 +160,17 @@ sensorTypes["ZGPSWITCH"] = {
     "ZGPSwitch": {
         "state": {"buttonevent": 0, "lastupdated": "none"},
         "config": {"on": True, "reachable": True},
-        "static": {"manufacturername": "Signify Netherlands B.V.", "swversion": ""}
+        "static": {"manufacturername": "Signify Netherlands B.V.", "swversion": "", "capabilities": {"certified": True, "primary": True, 
+                   "inputs": [{"events": [{"buttonevent": 16, "eventtype": "initial_press"}, 
+                                          {"buttonevent": 20, "eventtype": "short_release"}]}, 
+                              {"events": [{"buttonevent": 17, "eventtype": "initial_press"}, 
+                                          {"buttonevent": 21, "eventtype": "short_release"}]}, 
+                              {"events": [{"buttonevent": 19, "eventtype": "initial_press"}, 
+                                          {"buttonevent": 23, "eventtype": "short_release"}]}, 
+                              {"events": [{"buttonevent": 18, "eventtype": "initial_press"}, 
+                                          {"buttonevent": 22, "eventtype": "short_release"}]}
+                             ]}
+                  }
     }
 }
 
