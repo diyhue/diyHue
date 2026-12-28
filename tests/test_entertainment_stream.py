@@ -230,6 +230,11 @@ class WorkerTests(unittest.TestCase):
     """The real frame loop with a WLED strip of three zones."""
 
     def setUp(self):
+        # Other test modules may have imported these with a different config stub.
+        for module in (entertainment, v2restapi):
+            patcher = patch.object(module, "bridgeConfig", CONFIG)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         CONFIG.clear()
         CONFIG.update({"lights": {}, "groups": {}, "behavior_instance": {},
                        "apiUsers": {}, "config": {"ipaddress": "127.0.0.1", "mqtt": {}}})
@@ -285,6 +290,59 @@ class WorkerTests(unittest.TestCase):
         pkts = self.run_worker(frame)
         self.assertEqual(pkts, [bytes([2, 2]) + bytes([255, 0, 0] * 2 + [0, 255, 0] * 2 + [0, 0, 255] * 2)])
         self.assertFalse(self.group.stream["active"])
+
+    def test_rgb_equalization_is_per_light_and_leaves_black_off(self):
+        self.group.equalization_factors[CONFIG["lights"]["1"]] = 0.5
+        self.group.equalization_factors[CONFIG["lights"]["3"]] = 0.2
+        frame = v2_frame([(0, 65535, 32768, 0), (1, 65535, 32768, 0), (2, 0, 0, 0)])
+        packet = self.run_worker(frame)[0]
+        self.assertEqual(packet[2:], bytes([128, 64, 0] * 2 + [255, 128, 0] * 2 + [0, 0, 0] * 2))
+        self.assertFalse(CONFIG["lights"]["3"].state["on"])
+
+    def test_v1_xy_equalization_scales_only_brightness(self):
+        light = CONFIG["lights"]["2"]
+        self.group.equalization_factors[light] = 0.25
+        frame = v1_frame([(0, 2, 20000, 22000, 65535)], colorspace=1)
+        packet = self.run_worker(frame)[0]
+        xy = [20000 / 65535, 22000 / 65535]
+        self.assertEqual(packet[8:11], bytes(round(c * 0.25) for c in convert_xy(*xy, 255)))
+        self.assertEqual(light.state["xy"], xy)
+        self.assertEqual(light.state["bri"], 64)
+
+    def test_equalized_ha_color_updates_and_unscaled_restoration(self):
+        from functions.entertainment import STOP_SCRIPT_ID
+        from services.homeAssistantWS import HomeAssistantClient
+
+        light = self.add_light("homeassistant_ws", {"entity_id": "light.desk"}, model="LCT015")
+        light.state.update({"on": True, "bri": 210, "colormode": "ct", "ct": 320})
+        self.group.equalization_factors[light] = 0.5
+        CONFIG["behavior_instance"]["stop"] = SimpleNamespace(
+            enabled=True, script_id=STOP_SCRIPT_ID,
+            configuration={"end_state": "last_state", "where": [{"group": {
+                "rid": self.group.getV2Api()["id"], "rtype": "entertainment_configuration"}}]})
+        client = HomeAssistantClient("ws://127.0.0.1:1/api/websocket")
+        self.addCleanup(client.sock.close)
+        with patch("lights.protocols.homeassistant_ws.connect_and_authenticate", return_value=client), \
+                patch.object(client, "_send") as send:
+            self.run_worker(v2_frame([(3, 65535, 0, 0)]) + v2_frame([(3, 0, 32768, 0)]))
+        commands = [call.args[0]["service_data"] for call in send.call_args_list]
+        self.assertEqual([data["brightness"] for data in commands], [42, 21, 210])
+        self.assertTrue(all("xy_color" in data for data in commands[:2]))
+
+    def test_all_gradient_channels_share_the_service_factor(self):
+        strip = self.add_light("native_multi", {"ip": "192.0.2.9", "light_nr": 1, "points_capable": 7}, model="LCX002")
+        self.group.equalization_factors[strip] = 0.5
+        self.run_worker(v2_frame([(3, 65535, 0, 0), (9, 0, 32768, 0)]))
+        self.assertEqual(self.udp.sendto.call_args.args[0], bytes([0, 128, 0, 0, 6, 0, 64, 0]))
+
+    def test_equalized_mqtt_color_includes_brightness(self):
+        light, channel = self.mqtt_light_channel()
+        self.group.equalization_factors[light] = 0.25
+        with patch.object(entertainment.publish, "multiple") as publish:
+            self.run_worker(v2_frame([(channel, 65535, 65535, 65535)]))
+        data = json.loads(publish.call_args.args[0][0]["payload"])
+        self.assertIn("color", data)
+        self.assertEqual(data["brightness"], 64)
 
     def test_unknown_channel_and_other_frame_sizes_do_not_stop_the_stream(self):
         full = v2_frame([(0, 65535, 0, 0), (1, 0, 65535, 0), (2, 0, 0, 65535)])

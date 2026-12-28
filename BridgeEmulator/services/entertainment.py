@@ -169,7 +169,7 @@ def syncbox_background_lighting():
     return _syncbox_background["enabled"]
 
 
-def skipSimilarFrames(light, color, brightness):
+def skipSimilarFrames(light, color, brightness, factor=1):
     if light not in lastAppliedFrame: # check if light exist in dictionary
         lastAppliedFrame[light] = {"xy": [0,0], "bri": 0}
 
@@ -179,12 +179,13 @@ def skipSimilarFrames(light, color, brightness):
     if lastAppliedFrame[light]["xy"][1] + cieTolerance < color[1] or color[1] < lastAppliedFrame[light]["xy"][1] - cieTolerance:
         lastAppliedFrame[light]["xy"] = color
         return 2
-    if lastAppliedFrame[light]["bri"] + briTolerange < brightness or brightness < lastAppliedFrame[light]["bri"] - briTolerange:
+    # Keep the same sensitivity when the area uses only part of the brightness range.
+    if abs(brightness - lastAppliedFrame[light]["bri"]) > briTolerange * factor:
         lastAppliedFrame[light]["bri"] = brightness
         return 1
     return 0
 
-def updateNonUdpLight(light):
+def updateNonUdpLight(light, factor=1):
     """Send the latest entertainment frame to a light that has no streaming protocol.
 
     A black frame only sets light.state["on"] to False and leaves xy/bri as they
@@ -201,11 +202,16 @@ def updateNonUdpLight(light):
         light.setV1State({"on": True, "bri": light.state["bri"], "xy": light.state["xy"], "transitiontime": 3})
         last.update({"on": True, "bri": light.state["bri"], "xy": light.state["xy"]})
         return
-    operation = skipSimilarFrames(light.id_v1, light.state["xy"], light.state["bri"])
+    operation = skipSimilarFrames(light.id_v1, light.state["xy"], light.state["bri"], factor)
     if operation == 1:
         light.setV1State({"bri": light.state["bri"], "transitiontime": 3})
     elif operation == 2:
-        light.setV1State({"xy": light.state["xy"], "transitiontime": 3})
+        # A colour change takes precedence over a brightness change. Include
+        # the scaled brightness so a stream of changing colours cannot bypass it.
+        state = {"xy": light.state["xy"], "transitiontime": 3}
+        if factor != 1:
+            state["bri"] = last["bri"] = light.state["bri"]
+        light.setV1State(state)
 
 def getObject(v2uuid):
     for key, obj in bridgeConfig["lights"].items():
@@ -502,6 +508,12 @@ def _entertainmentService(group, user, session):
                         y = c2 / 65535
                         bri = c3 >> 8
                         r, g, b = convert_xy(x, y, bri)
+                    # Scale each output once, after conversion. This keeps xy
+                    # intact and avoids truncating dim xy colours to black.
+                    factor = group.equalization_factors.get(light, 1)
+                    if factor != 1:
+                        r, g, b = round(r * factor), round(g * factor), round(b * factor)
+                        bri = round(bri * factor)
                     proto = light.protocol
                     if proto == "wled" and light.id_v1 in wled_zones:
                         sender, start, count = wled_zones[light.id_v1]
@@ -552,17 +564,20 @@ def _entertainmentService(group, user, session):
                                 mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"state": "ON", "brightness": light.state["bri"], "color": {"x": light.state["xy"][0], "y": light.state["xy"][1]}, "transition": 0.15})})
                                 last.update({"on": True, "xy": light.state["xy"], "bri": light.state["bri"]})
                             else:
-                                operation = skipSimilarFrames(light.id_v1, light.state["xy"], light.state["bri"])
+                                operation = skipSimilarFrames(light.id_v1, light.state["xy"], light.state["bri"], factor)
                                 if operation == 1:
                                     mqtt_updated_at[light.id_v1] = now_mqtt
                                     mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"brightness": light.state["bri"], "transition": 0.2})})
                                 elif operation == 2:
                                     mqtt_updated_at[light.id_v1] = now_mqtt
-                                    mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps({"color": {"x": light.state["xy"][0], "y": light.state["xy"][1]}, "transition": 0.15})})
+                                    payload = {"color": {"x": light.state["xy"][0], "y": light.state["xy"][1]}, "transition": 0.15}
+                                    if factor != 1:
+                                        payload["brightness"] = last["bri"] = light.state["bri"]
+                                    mqttLights.append({"topic": light.protocol_cfg["command_topic"], "payload": json.dumps(payload)})
                     elif proto == "yeelight":
                         enableMusic(light.protocol_cfg["ip"], host_ip)
                         c = YeelightConnections[light.protocol_cfg["ip"]]
-                        operation = skipSimilarFrames(light.id_v1, light.state["xy"], light.state["bri"])
+                        operation = skipSimilarFrames(light.id_v1, light.state["xy"], light.state["bri"], factor)
                         if operation == 1:
                             c.command("set_bright", [int(light.state["bri"] / 2.55), "smooth", 200])
                         elif operation == 2:
@@ -590,7 +605,8 @@ def _entertainmentService(group, user, session):
                     h.send(hueGroupLights, hueGroup)
                 if non_UDP_lights:
                     non_UDP_update_counter %= len(non_UDP_lights)
-                    updateNonUdpLight(non_UDP_lights[non_UDP_update_counter])
+                    light = non_UDP_lights[non_UDP_update_counter]
+                    updateNonUdpLight(light, group.equalization_factors.get(light, 1))
                     non_UDP_update_counter += 1
 
             # One packet per WLED device for the newest frame of this read

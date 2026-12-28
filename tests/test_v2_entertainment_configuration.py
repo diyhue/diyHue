@@ -15,7 +15,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "BridgeEmulator"))
 if not isinstance(sys.modules.get("configManager"), SimpleNamespace):
     sys.modules["configManager"] = SimpleNamespace(bridgeConfig=SimpleNamespace(
         yaml_config={}, mark_dirty=Mock(), save_config=Mock()))
-configManager = sys.modules["configManager"]
 
 import logManager  # noqa: E402
 logManager.logger.configure_logger("CRITICAL")
@@ -44,8 +43,8 @@ class EntertainmentConfigurationPutTests(unittest.TestCase):
         }
         self.mark_dirty = Mock()
         for p in (patch.object(v2restapi, "bridgeConfig", self.config),
-                  patch.object(configManager.bridgeConfig, "yaml_config", self.config),
-                  patch.object(configManager.bridgeConfig, "mark_dirty", self.mark_dirty)):
+                  patch.object(v2restapi.configManager.bridgeConfig, "yaml_config", self.config),
+                  patch.object(v2restapi.configManager.bridgeConfig, "mark_dirty", self.mark_dirty)):
             p.start()
             self.addCleanup(p.stop)
         for cache in v2restapi.v2Resources.values():
@@ -61,6 +60,7 @@ class EntertainmentConfigurationPutTests(unittest.TestCase):
         self.area_id = self.area.getV2Api()["id"]
         app = Flask(__name__)
         api = Api(app)
+        api.add_resource(v2restapi.ClipV2Resource, "/clip/v2/resource/<string:resource>")
         api.add_resource(v2restapi.ClipV2ResourceId, "/clip/v2/resource/<string:resource>/<string:resourceid>")
         self.client = app.test_client()
 
@@ -101,6 +101,76 @@ class EntertainmentConfigurationPutTests(unittest.TestCase):
         self.assertEqual(update["type"], "update")
         self.assertEqual(update["data"][0]["id"], self.area_id)
         self.mark_dirty.assert_called_with("groups")
+
+    def test_equalization_on_create_is_per_area_and_survives_reload(self):
+        body = self.locations((self.light1, {"x": 1, "y": 0, "z": 0}))
+        body["metadata"] = {"name": "Music"}
+        body["locations"]["service_locations"][0]["equalization_factor"] = 0.4
+        url = "/clip/v2/resource/entertainment_configuration"
+        headers = {"hue-application-key": "appkey"}
+        response = self.client.post(url, json=body, headers=headers)
+        self.assertEqual(response.status_code, 200)
+        music = self.client.get(url + "/" + response.json["data"][0]["rid"], headers=headers).json["data"][0]
+        self.assertEqual(music["locations"], HueObjects.eventstream[-1]["data"][0]["locations"])
+        self.assertEqual(music["locations"]["service_locations"][0]["equalization_factor"], 0.4)
+        self.assertEqual(self.area.getV2Api()["locations"]["service_locations"][0]["equalization_factor"], 1)
+        saved = self.config["groups"]["1"].save()
+        self.assertEqual(saved["equalization_factors"], {"1": 0.4})
+        self.area.load_equalization_factors(saved["equalization_factors"])
+        self.assertEqual(self.area.getV2Api()["locations"]["service_locations"][0]["equalization_factor"], 0.4)
+
+    def test_factor_only_change_and_legacy_location_edit(self):
+        body = self.locations((self.light1, {"x": 0, "y": 0, "z": 0}))
+        location = body["locations"]["service_locations"][0]
+        location["equalization_factor"] = 0.5
+        self.assertEqual(self.put(body).status_code, 200)
+        self.mark_dirty.assert_called_once_with("groups")
+        update = HueObjects.eventstream[-1]["data"][0]
+        self.assertEqual(update["locations"]["service_locations"][0]["equalization_factor"], 0.5)
+        self.mark_dirty.reset_mock()
+        self.assertEqual(self.put(body).status_code, 200)
+        self.mark_dirty.assert_not_called()
+        del location["equalization_factor"]
+        location["positions"][0]["x"] = -1
+        self.assertEqual(self.put(body).status_code, 200)
+        self.assertEqual(self.area.getV1Api()["locations"], {"1": [-1, 0, 0]})
+        self.assertEqual(self.area.save()["equalization_factors"], {"1": 0.5})
+        location["equalization_factor"] = 1
+        self.area.stream["active"] = True
+        self.assertEqual(self.put(body).status_code, 409)
+        self.area.stream["active"] = False
+        self.assertEqual(self.put(body).status_code, 200)
+        self.assertNotIn("equalization_factors", self.area.save())
+
+    def test_factors_follow_services_and_are_dropped_with_members(self):
+        pos = {"x": 0, "y": 0, "z": 0}
+        body = self.locations((self.light2, pos), (self.light1, pos))
+        body["locations"]["service_locations"][0]["equalization_factor"] = 0
+        self.assertEqual(self.put(body).status_code, 200)
+        locations = self.area.getV2Api()["locations"]["service_locations"]
+        self.assertEqual([loc["equalization_factor"] for loc in locations], [1, 1 / 255])
+        self.assertEqual(self.put(self.locations((self.light1, pos))).status_code, 200)
+        self.assertNotIn("equalization_factors", self.area.save())
+        del body["locations"]["service_locations"][0]["equalization_factor"]
+        self.assertEqual(self.put(body).status_code, 200)
+        self.assertNotIn("equalization_factors", self.area.save())
+
+    def test_bad_factor_rejects_whole_request_before_creation_or_edit(self):
+        pos = {"x": 0, "y": 0, "z": 0}
+        body = self.locations((self.light1, pos), (self.light2, pos))
+        body["metadata"] = {"name": "Music"}
+        body["locations"]["service_locations"][0]["equalization_factor"] = 0.5
+        for value in (False, True, None, "0.5", -0.1, 1.1, float("nan"), float("inf")):
+            with self.subTest(value=value):
+                body["locations"]["service_locations"][1]["equalization_factor"] = value
+                self.assertEqual(self.put(body).status_code, 400)
+                response = self.client.post("/clip/v2/resource/entertainment_configuration", json=body,
+                                            headers={"hue-application-key": "appkey"})
+                self.assertEqual(response.status_code, 400)
+        self.assertEqual(list(self.config["groups"]), ["5"])
+        self.assertEqual(self.area.name, "TV")
+        self.assertNotIn("equalization_factors", self.area.save())
+        self.mark_dirty.assert_not_called()
 
     def test_members_missing_from_the_list_are_removed(self):
         self.area.add_light(self.light2)
