@@ -7,6 +7,17 @@ from HueObjects import genV2Uuid, v1StateToV2, v2StateToV1, setGroupAction, Stre
 
 logging = logManager.logger.get_logger(__name__)
 
+# The v2 API maps zero to the lowest supported setting. Stream outputs
+# have 8-bit brightness, so one step at full scale is the minimum here.
+MIN_EQUALIZATION_FACTOR = 1 / 255
+
+
+def equalization_factor(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        raise ValueError("equalization_factor must be a number between 0 and 1")
+    return max(MIN_EQUALIZATION_FACTOR, value)
+
+
 class EntertainmentConfiguration():
     def __init__(self, data):
         self.name = data["name"] if "name" in data else "Group " + \
@@ -20,6 +31,7 @@ class EntertainmentConfiguration():
         self.type = data["type"] if "type" in data else "Entertainment"
         self.configuration_type = data["configuration_type"] if "configuration_type" in data else "screen"
         self.locations = weakref.WeakKeyDictionary()
+        self.equalization_factors = weakref.WeakKeyDictionary()
         self.stream = {"proxymode": "auto",
                        "proxynode": "/bridge", "active": False, "owner": None}
         self.state = {"all_on": False, "any_on": False}
@@ -53,9 +65,32 @@ class EntertainmentConfiguration():
         self.lights.append(weakref.ref(light))
         self.locations[light] = [{"x": 0, "y": 0, "z": 0}]
 
+    def load_equalization_factors(self, factors):
+        """Resolve saved light IDs only after the area members have been loaded."""
+        if not isinstance(factors, dict):
+            return
+        for ref in self.lights:
+            light = ref()
+            if light is not None and light.id_v1 in factors:
+                try:
+                    self.equalization_factors[light] = equalization_factor(factors[light.id_v1])
+                except ValueError:
+                    logging.warning(f"Ignoring invalid equalization factor for group {self.id_v1}, light {light.id_v1}")
+
+    def set_service_locations(self, locations):
+        self.lights = [weakref.ref(light) for light, _, _ in locations]
+        self.locations = weakref.WeakKeyDictionary({light: positions for light, positions, _ in locations})
+        self.equalization_factors = weakref.WeakKeyDictionary(
+            {light: factor for light, _, factor in locations if factor != 1})
+
     def update_attr(self, newdata):
+        newdata.pop("equalization_factors", None)  # internal, not a v1 group attribute
         if "lights" in newdata:  # update of the lights must be done using add_light function
             del newdata["lights"]
+            # A v1 membership edit must not leave an old factor on a removed light.
+            for light in list(self.equalization_factors):
+                if weakref.ref(light) not in self.lights:
+                    del self.equalization_factors[light]
         if "locations" in newdata:  # update of the locations must be done directly from restful
             del newdata["locations"]
         for key, value in newdata.items():
@@ -180,8 +215,12 @@ class EntertainmentConfiguration():
                     {"rtype": "light", "rid": light().id_v2})
                 entertainmentUuid = str(uuid.uuid5(
                     uuid.NAMESPACE_URL, light().id_v2 + 'entertainment'))
-                result["locations"]["service_locations"].append({"equalization_factor": 1, "positions": self.locations[light()],
-                                                                 "service": {"rid": entertainmentUuid, "rtype": "entertainment"}, "position": self.locations[light()][0]})
+                result["locations"]["service_locations"].append({
+                    "equalization_factor": self.equalization_factors.get(light(), 1),
+                    "positions": self.locations[light()],
+                    "service": {"rid": entertainmentUuid, "rtype": "entertainment"},
+                    "position": self.locations[light()][0]
+                })
 
                 loops = 1
                 gradientStrip = False
@@ -257,4 +296,6 @@ class EntertainmentConfiguration():
         for light, location in locations:
             if light.id_v1 in result["lights"]:
                 result["locations"][light.id_v1] = location
+                if light in self.equalization_factors:
+                    result.setdefault("equalization_factors", {})[light.id_v1] = self.equalization_factors[light]
         return result
