@@ -9,19 +9,18 @@ logging = logManager.logger.get_logger(__name__)
 
 class Sensor():
     def __init__(self, data):
-        if data["modelid"] in sensorTypes:
+        # Third party sensors (e.g. deCONZ) can share a Hue model id but report
+        # another type, so both have to match to use the defaults.
+        defaults = sensorTypes.get(data["modelid"], {}).get(data["type"])
+        if defaults:
             if "manufacturername" not in data:
-                data["manufacturername"] = sensorTypes[data["modelid"]
-                                                       ][data["type"]]["static"]["manufacturername"]
+                data["manufacturername"] = defaults["static"]["manufacturername"]
             if "config" not in data:
-                data["config"] = deepcopy(
-                    sensorTypes[data["modelid"]][data["type"]]["config"])
+                data["config"] = deepcopy(defaults["config"])
             if "state" not in data:
-                data["state"] = deepcopy(
-                    sensorTypes[data["modelid"]][data["type"]]["state"])
+                data["state"] = deepcopy(defaults["state"])
             if "swversion" not in data:
-                data["swversion"] = sensorTypes[data["modelid"]
-                                                ][data["type"]]["static"]["swversion"]
+                data["swversion"] = defaults["static"]["swversion"]
         if "config" not in data:
             data["config"] = {}
         if "reachable" not in data["config"]:
@@ -95,8 +94,9 @@ class Sensor():
 
     def getV1Api(self):
         result = {}
-        if self.modelid in sensorTypes:
-            result = deepcopy(sensorTypes[self.modelid][self.type]["static"])
+        defaults = sensorTypes.get(self.modelid, {}).get(self.type)
+        if defaults:
+            result = deepcopy(defaults["static"])
         result["state"] = self.state
         if self.config != None:
             result["config"] = self.config
