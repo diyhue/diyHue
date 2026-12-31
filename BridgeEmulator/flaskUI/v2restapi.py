@@ -66,7 +66,7 @@ def getObject(element, v2uuid):
                     logging.debug("Cache Miss " + element)
                     v2Resources[element][v2uuid] = weakref.ref(obj)
                     return obj
-    logging.info("element not found!")
+    logging.warning("getObject element '" + element + "' v2uuid " + v2uuid + " not found!")
     return False
 
 
@@ -572,6 +572,7 @@ class ClipV2Resource(Resource):
                 if lightlevel != None:
                     response["data"].append(lightlevel)
         else:
+            logging.warning("ClipV2Resource() get '%s' not found in list", resource)
             response["errors"].append({"description": "Not Found"})
             del response["data"]
 
@@ -711,6 +712,7 @@ class ClipV2Resource(Resource):
             bridgeConfig["geofence_clients"][new_object_id] = newObject
             # NOTE: geofence_clients is memory-only — no backing YAML file, no save() method
         else:
+            logging.warning("ClipV2Resource() post '%s' not found in list", resource)
             return {
                 "errors": [{
                     "description": f"Resource type not supported: {resource}"
@@ -781,6 +783,8 @@ class ClipV2ResourceId(Resource):
             return {"errors": [], "data": [object.getTemperature()]}
         elif resource == "light_level":
             return {"errors": [], "data": [object.getLightlevel()]}
+        else:
+            logging.warning("ClipV2ResourceId() get '%s' not found in list", resource)
 
     def put(self, resource, resourceid):
         if resource == "diyhue":
@@ -950,6 +954,7 @@ class ClipV2ResourceId(Resource):
                 object.update_attr({"config": {"on": putDict["enabled"]}})
                 configManager.bridgeConfig.mark_dirty("sensors")
         else:
+            logging.warning("ClipV2ResourceId() put '%s' not found in list", Resource)
             return {
                 "errors": [{
                     "description": f"Resource type not supported: {resource}"
@@ -968,20 +973,28 @@ class ClipV2ResourceId(Resource):
         authorisation = authorizeV2(request.headers)
         if "user" not in authorisation:
             return "", 403
+        logging.info("delete request for '"+resource+"' "+resourceid)
         object = getObject(resource, resourceid)
 
         if hasattr(object, 'getObjectPath'):
             # getObjectPath returns V1 resource names (e.g. "lights", "groups")
             # which map directly to CONFIG_FILES keys
             v1_resource = object.getObjectPath()["resource"]
-            del bridgeConfig[v1_resource][object.getObjectPath()["id"]]
-            configManager.bridgeConfig.mark_dirty(v1_resource)
+            try:
+                del bridgeConfig[v1_resource][object.getObjectPath()["id"]]
+                configManager.bridgeConfig.mark_dirty(v1_resource)
+            except Exception as e:
+                logging.warning("del bridgeConfig[v1_resource][] error, details: %s", e)
+
         else:
             # V2 resource type (e.g. "room", "smart_scene") — map to V1 key
-            del bridgeConfig[resource][resourceid]
-            yaml_resource = configManager.configHandler.Config.V2_TO_V1_RESOURCE.get(resource)
-            if yaml_resource:
-                configManager.bridgeConfig.mark_dirty(yaml_resource)
+            try:
+                del bridgeConfig[resource][resourceid]
+                yaml_resource = configManager.configHandler.Config.V2_TO_V1_RESOURCE.get(resource)
+                if yaml_resource:
+                    configManager.bridgeConfig.mark_dirty(yaml_resource)
+            except Exception as e:
+                logging.warning("del bridgeConfig[resource][resourceid] error, details: %s", e)
 
         # Persist deletions immediately for resources whose in-memory state must
         # survive a bridge restart (scenes, behavior instances).
