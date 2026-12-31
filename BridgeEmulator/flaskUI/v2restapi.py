@@ -255,10 +255,10 @@ def _isCoordinate(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 def entertainmentConfigurationChanges(area, putDict):
-    """Validate name, configuration_type and locations of a PUT on an entertainment configuration.
+    """Validate an entertainment configuration for POST (area is None) or PUT.
 
     Returns (attributes, locations, error). locations is the new member list as
-    [(light, positions)], or None when the request does not change it.
+    [(light, positions, factor)], or None when the request does not change it.
     service_locations is the complete member list: members that stay keep
     their place (and channel order), new ones follow in request order.
     """
@@ -278,7 +278,7 @@ def entertainmentConfigurationChanges(area, putDict):
     if "locations" not in putDict:
         return attributes, None, None
     serviceLocations = putDict["locations"].get("service_locations") if isinstance(putDict["locations"], dict) else None
-    if not isinstance(serviceLocations, list) or not serviceLocations:
+    if not isinstance(serviceLocations, list) or (area is not None and not serviceLocations):
         return None, None, _v2Error("locations.service_locations must list the entertainment services", 400)
     requested = {}
     for element in serviceLocations:
@@ -296,11 +296,20 @@ def entertainmentConfigurationChanges(area, putDict):
         if not isinstance(positions, list) or not positions or not all(
                 isinstance(position, dict) and all(_isCoordinate(position.get(axis)) for axis in "xyz") for position in positions):
             return None, None, _v2Error("positions need finite numbers x, y and z", 400)
-        requested[light] = [{"x": position["x"], "y": position["y"], "z": position["z"]} for position in positions]
-    current = [(light(), area.locations.get(light())) for light in area.lights if light()]
-    order = [light for light, positions in current if light in requested]
+        factor = area.equalization_factors.get(light, 1) if area is not None else 1
+        if "equalization_factor" in element:
+            try:
+                factor = EntertainmentConfiguration.equalization_factor(element["equalization_factor"])
+            except ValueError as error:
+                return None, None, _v2Error(str(error), 400)
+        requested[light] = ([{axis: position[axis] for axis in "xyz"} for position in positions], factor)
+    if area is None:
+        return attributes, [(light, *values) for light, values in requested.items()], None
+    current = [(ref(), area.locations.get(ref()), area.equalization_factors.get(ref(), 1))
+               for ref in area.lights if ref()]
+    order = [light for light, _, _ in current if light in requested]
     order += [light for light in requested if light not in order]
-    locations = [(light, requested[light]) for light in order]
+    locations = [(light, *requested[light]) for light in order]
     if locations == current:
         return attributes, None, None
     if area.stream["active"]:
@@ -653,20 +662,15 @@ class ClipV2Resource(Resource):
             # Without this save they are lost on restart, breaking all physical controls.
             configManager.bridgeConfig.save_config(backup=False, resource="behavior_instance")
         elif resource == "entertainment_configuration":
+            attributes, locations, error = entertainmentConfigurationChanges(None, postDict)
+            if error:
+                return error
+            if "name" not in attributes:
+                return _v2Error("metadata.name is required", 400)
             new_object_id = nextFreeId(bridgeConfig, "groups")
-            objCreation = {
-                "id_v1": new_object_id,
-                "name": postDict["metadata"]["name"]
-            }
-            objCreation.update(postDict)
-            newObject = EntertainmentConfiguration.EntertainmentConfiguration(objCreation)
-            if "locations" in postDict:
-                if "service_locations" in postDict["locations"]:
-                    for element in postDict["locations"]["service_locations"]:
-                        obj = getObject(
-                            element["service"]["rtype"], element["service"]["rid"])
-                        newObject.add_light(obj)
-                        newObject.locations[obj] = element["positions"]
+            newObject = EntertainmentConfiguration.EntertainmentConfiguration({"id_v1": new_object_id, **attributes})
+            if locations:
+                newObject.set_service_locations(locations)
             bridgeConfig["groups"][new_object_id] = newObject
             configManager.bridgeConfig.mark_dirty("groups")
             # Fire update so clients see lights/channels added after constructor's initial empty event
@@ -798,8 +802,7 @@ class ClipV2ResourceId(Resource):
                 return error
             if attributes or locations is not None:
                 if locations is not None:
-                    object.lights = [weakref.ref(light) for light, positions in locations]
-                    object.locations = weakref.WeakKeyDictionary(dict(locations))
+                    object.set_service_locations(locations)
                 object.update_attr(attributes)  # sends the update event
                 configManager.bridgeConfig.mark_dirty("groups")
             if "action" in putDict:

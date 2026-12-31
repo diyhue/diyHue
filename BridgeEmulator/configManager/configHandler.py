@@ -347,6 +347,7 @@ class Config:
                                     self.yaml_config["groups"][group].add_light(self.yaml_config["lights"][light])
                                 else:
                                     logging.warning(f"Group {group} references missing light {light} — skipping")
+                            self.yaml_config["groups"][group].load_equalization_factors(data.get("equalization_factors", {}))
                             if "locations" in data:
                                 for light, location in data["locations"].items():
                                     if light in self.yaml_config["lights"]:

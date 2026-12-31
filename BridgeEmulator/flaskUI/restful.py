@@ -610,8 +610,15 @@ class ElementParamId(Resource):
             responseList.append(
                 {"success": {responseLocation + key: value}})
         if resource == "scenes" and param == "lightstates":
-            paramid = bridgeConfig["lights"][paramid]
-        bridgeConfig[resource][resourceid].update_attr(
-            {param: {paramid: putDict}})
+            # update_attr replaces all light states, so keep the other lights of the scene
+            scene = bridgeConfig["scenes"][resourceid]
+            sceneLights = scene.getV1Api()["lights"]
+            lightStates = weakref.WeakKeyDictionary(
+                {light: state for light, state in scene.lightstates.items() if light.id_v1 in sceneLights})
+            lightStates[bridgeConfig["lights"][paramid]] = putDict
+            scene.update_attr({"lightstates": lightStates})
+        else:
+            bridgeConfig[resource][resourceid].update_attr(
+                {param: {paramid: putDict}})
         logging.debug(responseList)
         return responseList

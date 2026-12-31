@@ -139,7 +139,8 @@ def setGroupAction(group, state, scene=None):
                     lightsState[light().id_v1]["bri"] = light().protocol_cfg["min_bri"]
                 if "max_bri" in light().protocol_cfg and light().protocol_cfg["max_bri"] < lightsState[light().id_v1]["bri"]:
                     lightsState[light().id_v1]["bri"] = light().protocol_cfg["max_bri"]
-                if  light().protocol == "mqtt" and not light().state["on"]:
+                # a brightness alone would turn on an MQTT light that is off
+                if light().protocol == "mqtt" and not light().state["on"] and "on" not in lightsState[light().id_v1]:
                     continue
             # end limits
             if light().protocol in ["native_multi", "mqtt"]:

@@ -196,7 +196,7 @@ class HomeAssistantClient(WebSocketClient):
                     entity_id, new_state))
                 latest_states[entity_id] = new_state
         except KeyError as e:
-            logging.exception("No state in event: {}", message)
+            logging.exception("No state in event: %s", message)
 
     def _should_include(self, ha_state):
         should_include = False

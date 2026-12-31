@@ -114,6 +114,84 @@ def set_light(light, data):
         send_light_data(c, light, data)
 
 
+
+# Keep WLED HTTP JSON payloads comfortably under ESP8266/ESP32 buffer limits:
+# compact "RRGGBB" (~9 B/LED) fits <=150 LEDs (~1.35 KB) in one POST; indexed
+# chunking [idx, "RRGGBB", ...] (~13 B/LED) keeps each POST ~1.1 KB.
+GRADIENT_SINGLE_REQUEST_MAX = 150
+GRADIENT_CHUNK_SIZE = 80
+
+
+def _extract_gradient_rgb(gradient):
+    points = gradient.get("points", []) if isinstance(gradient, dict) else []
+    rgbs = []
+    for pt in points:
+        if isinstance(pt, dict):
+            xy = pt.get("color", {}).get("xy") or pt.get("xy")
+            if isinstance(xy, dict) and "x" in xy and "y" in xy:
+                rgbs.append(list(convert_xy(xy["x"], xy["y"], 255)))
+            elif isinstance(xy, (list, tuple)) and len(xy) >= 2:
+                rgbs.append(list(convert_xy(xy[0], xy[1], 255)))
+        elif isinstance(pt, (list, tuple)) and len(pt) >= 2:
+            rgbs.append(list(convert_xy(pt[0], pt[1], 255)))
+    mode = gradient.get("mode", "interpolated_palette") if isinstance(gradient, dict) else "interpolated_palette"
+    if mode == "interpolated_palette_mirrored" and len(rgbs) > 1:
+        rgbs = rgbs + list(reversed(rgbs[:-1]))
+    return rgbs, mode
+
+
+def _build_gradient_pixels(rgbs, count, mode="interpolated_palette"):
+    if not rgbs or count <= 0:
+        return []
+    if len(rgbs) == 1:
+        return [list(rgbs[0])] * count
+    if mode == "random_pixelated":
+        return [list(rgbs[min(int(i * len(rgbs) / count), len(rgbs) - 1)]) for i in range(count)]
+    pixels = []
+    segs = len(rgbs) - 1
+    denom = count - 1 if count > 1 else 1
+    for i in range(count):
+        pos = (i / denom) * segs
+        idx = min(int(pos), segs - 1)
+        frac = pos - idx
+        c0, c1 = rgbs[idx], rgbs[idx + 1]
+        pixels.append([round(c0[ch] + (c1[ch] - c0[ch]) * frac) for ch in range(3)])
+    return pixels
+
+
+def _send_gradient(c, light, seg, gradient):
+    rgbs, mode = _extract_gradient_rgb(gradient)
+    if not rgbs:
+        return False
+    count = int(light.protocol_cfg.get("ledCount") or c.ledCount or 0)
+    if count <= 0:
+        seg["col"] = [rgbs[0]]
+        return False
+    pixels = _build_gradient_pixels(rgbs, count, mode)
+    seg["fx"] = 0
+    # Freeze the segment so WLED keeps seg.i per-pixel overrides instead of overwriting them.
+    seg["frz"] = True
+    # Keep col[0] representative for WLED state and diyHue readback.
+    seg["col"] = [rgbs[0]]
+    hex_pixels = [f"{r:02X}{g:02X}{b:02X}" for r, g, b in pixels]
+    if count <= GRADIENT_SINGLE_REQUEST_MAX:
+        chunk_seg = dict(seg)
+        chunk_seg["i"] = hex_pixels
+        c.sendJson({"seg": [chunk_seg]})
+    else:
+        for offset in range(0, count, GRADIENT_CHUNK_SIZE):
+            chunk = hex_pixels[offset:offset + GRADIENT_CHUNK_SIZE]
+            chunk_seg = dict(seg) if offset == 0 else {"id": seg["id"]}
+            # WLED per-pixel indexed syntax: [idx, color, idx+1, color, ...]
+            pairs = []
+            for j, hx in enumerate(chunk):
+                pairs.append(offset + j)
+                pairs.append(hx)
+            chunk_seg["i"] = pairs
+            c.sendJson({"seg": [chunk_seg]})
+    return True
+
+
 def send_light_data(c, light, data):
     state = {}
     # Always turn on the segment and handle the on/off at light level
@@ -134,9 +212,13 @@ def send_light_data(c, light, data):
             kelvin = round(translateRange(v, 153, 500, 6500, 2000))
             color = kelvinToRgb(kelvin)
             seg["col"] = [[color[0], color[1], color[2]]]
+            seg["fx"] = 0
+            seg["frz"] = False
         elif k == "xy":
             color = convert_xy(v[0], v[1], 255)
             seg["col"] = [[color[0], color[1], color[2]]]
+            seg["fx"] = 0
+            seg["frz"] = False
         elif k == "effect":
             effect_cfg = HUE_EFFECT_TO_WLED_FX.get(v)
             if effect_cfg is not None:
@@ -157,6 +239,9 @@ def send_light_data(c, light, data):
             c.setBriSeg(0, light.protocol_cfg['segmentId'])
             sleep(0.6)
             c.setBriSeg(state["bri"], light.protocol_cfg['segmentId'])
+            return
+    if "gradient" in data:
+        if _send_gradient(c, light, seg, data["gradient"]):
             return
     state["seg"] = [seg]
     c.sendJson(state)
