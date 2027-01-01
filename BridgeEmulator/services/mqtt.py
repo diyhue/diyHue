@@ -579,16 +579,27 @@ def on_connect(client, userdata, flags, rc):
     client.subscribe(baseTopic + "/bridge/devices")
     client.subscribe(baseTopic + "/bridge/log")
 
+def on_connect_fail(client, userdata):
+    logging.warning("MQTT broker is not reachable, retrying")
+
 def mqttServer():
+    global discoveryPrefix
 
     logging.info("Starting MQTT service...")
+    # The light and entertainment code reads these keys too.
+    for key, default in (("mqttPort", 1883), ("mqttUser", ""), ("mqttPassword", "")):
+        bridgeConfig["config"]["mqtt"].setdefault(key, default)
+    if not bridgeConfig["config"]["mqtt"].get("mqttServer"):
+        logging.error("MQTT is enabled but mqttServer is not configured")
+        return
+
     # ================= MQTT CLIENT Connection========================
     # Set user/password on client if supplied
 
     if bridgeConfig["config"]["mqtt"]["mqttUser"] != "" and bridgeConfig["config"]["mqtt"]["mqttPassword"] != "":
         client.username_pw_set(bridgeConfig["config"]["mqtt"]["mqttUser"],bridgeConfig["config"]["mqtt"]["mqttPassword"])
 
-    if bridgeConfig["config"]["mqtt"]['discoveryPrefix'] is not None:
+    if bridgeConfig["config"]["mqtt"].get('discoveryPrefix'):
         discoveryPrefix = bridgeConfig["config"]["mqtt"]['discoveryPrefix']
     if not bridgeConfig["config"]["mqtt"].get("baseTopic"):
         bridgeConfig["config"]["mqtt"]["baseTopic"] = DEFAULT_Z2M_BASE_TOPIC
@@ -614,8 +625,9 @@ def mqttServer():
     # Setup handlers
     client.on_connect = on_connect
     client.on_message = on_message
+    client.on_connect_fail = on_connect_fail
     # Connect to the server
-    client.connect(bridgeConfig["config"]["mqtt"]["mqttServer"], bridgeConfig["config"]["mqtt"]["mqttPort"])
+    client.connect_async(bridgeConfig["config"]["mqtt"]["mqttServer"], bridgeConfig["config"]["mqtt"]["mqttPort"])
 
     # start the loop to keep receiving data
-    client.loop_forever()
+    client.loop_forever(retry_first_connection=True)
