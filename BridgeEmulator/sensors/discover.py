@@ -34,7 +34,14 @@ def addHueSwitch(uniqueid, sensorsType):
             uniqueid += "0" + new_sensor_id + ":4d:c6-02-fc00"
         else:
             uniqueid += new_sensor_id + ":4d:c6-02-fc00"
-    deviceData = {"id_v1": new_sensor_id, "state": {"buttonevent": 0, "lastupdated": "none"}, "config": {"on": True, "battery": 100, "reachable": True}, "name": "Dimmer Switch" if sensorsType == "ZLLSwitch" else "Tap Switch", "type": sensorsType, "protocol": "native", "modelid": "RWL021" if sensorsType == "ZLLSwitch" else "ZGPSWITCH", "manufacturername": "Philips", "swversion": "5.45.1.17846" if sensorsType == "ZLLSwitch" else "", "uniqueid": uniqueid}
+    if sensorsType == "ZLLSwitch":
+        deviceData = {"id_v1": new_sensor_id, "state": {"buttonevent": 0, "lastupdated": "none"},
+                      "config": {"on": True, "battery": 100, "reachable": True}, "name": "Dimmer Switch", "type": sensorsType,
+                      "protocol": "native", "modelid": "RWL021", "manufacturername": "Philips", "swversion": "5.45.1.17846", "uniqueid": uniqueid}
+    else:   #ZGPSwitch
+        deviceData = {"id_v1": new_sensor_id, "state": {"buttonevent": 0, "lastupdated": "none"},
+                      "config": {"on": True, "reachable": True}, "name": "Tap Switch", "type": sensorsType,
+                      "protocol": "native", "modelid": "ZGPSWITCH", "manufacturername": "Philips", "swversion": "", "uniqueid": uniqueid}
     bridgeConfig["sensors"][new_sensor_id] = Sensor.Sensor(deviceData)
     return(bridgeConfig["sensors"][new_sensor_id])
 

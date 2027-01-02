@@ -92,7 +92,7 @@ class Config:
         "grouped_light": "groups",
         "scene": "scenes", "smart_scene": "smart_scene",
         "behavior_instance": "behavior_instance",
-        "light": "lights", "device": "config",
+        "light": "lights", "device": "sensors",
         "sensor": "sensors", "motion": "sensors",
         "light_level": "sensors", "temperature": "sensors",
         "button": "sensors", "relative_rotary": "sensors",
