@@ -195,7 +195,7 @@ MODEL_ALIASES = {
 
 # Sensor types that are sub-components of another sensor's device in CLIP v2.
 # These sensors share a uniqueid with their primary partner and need parent_id_v2 linking.
-SUB_SENSOR_TYPES = {"ZLLRelativeRotary"}
+SUB_SENSOR_TYPES = ("ZLLTemperature", "ZLLLightLevel", "ZLLRelativeRotary")
 
 for _alias, _canonical in MODEL_ALIASES.items():
     sensorTypes[_alias] = sensorTypes[_canonical]
