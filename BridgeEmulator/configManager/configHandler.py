@@ -458,17 +458,20 @@ class Config:
                         self.yaml_config["groups"]["0"].add_sensor(self.yaml_config["sensors"][sensor])
                     except Exception as e:
                         logging.error(f"Skipping corrupt sensor {sensor}: {e}")
-                # Link ZLLRelativeRotary sensors to their ZLLSwitch partner by uniqueid
+
+                # Link SUB_SENSOR_TYPES (ZLLRelativeRotary, ZLLLightLevel etc) sensors to their parent (ZLLSwitch etc) by uniqueid
+                # Notes this is part of the bridge restart code
                 switch_by_uniqueid = {
-                    obj.uniqueid: obj
+                    obj.uniqueid[:-1]: obj
                     for obj in self.yaml_config["sensors"].values()
                     if obj.type not in SUB_SENSOR_TYPES and obj.uniqueid
                 }
                 for obj in self.yaml_config["sensors"].values():
                     if obj.type in SUB_SENSOR_TYPES and not obj.parent_id_v2:
-                        partner = switch_by_uniqueid.get(obj.uniqueid)
+                        partner = switch_by_uniqueid.get(obj.uniqueid[:-1])
                         if partner:
                             obj.parent_id_v2 = partner.id_v2
+
             # Create default daylight sensor if missing
             if "1" not in self.yaml_config["sensors"]:
                 data = {"modelid": "PHDL00", "name": "Daylight", "type": "Daylight", "id_v1": "1"}
